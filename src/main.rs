@@ -4,9 +4,11 @@ mod canvas;
 mod folder;
 mod font;
 mod graphics;
+mod handoff;
 mod icat;
 mod image;
 mod marks;
+mod nirulink_contract;
 mod open;
 mod palette;
 mod paste;
@@ -46,6 +48,9 @@ Config: ~/.config/niruterm/config.toml (font, font_size, padding, shell,
 
 fn main() {
     let started = std::time::Instant::now();
+    // A handoff from another machine (`nirux handoff`): taken before any
+    // thread exists, since it changes the environment.
+    let handoff_in = nirulink_contract::take_restore(handoff::APP);
     let mut args = std::env::args().skip(1).peekable();
     let mut spawn = term::Spawn {
         shell_env: None,
@@ -110,6 +115,12 @@ fn main() {
     }
     let settings = palette::settings();
     spawn.scrollback = settings.scrollback;
+    if let Some(r) = &handoff_in {
+        let said = handoff::apply(r, &mut spawn);
+        if !said.is_empty() {
+            eprintln!("niruterm: handed over from {}: {said}", r.source);
+        }
+    }
     if spawn.dir.is_none()
         && settings.remember_folder
         && opts.class.as_deref() == Some(folder::SCRATCHPAD)

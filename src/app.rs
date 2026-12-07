@@ -127,6 +127,8 @@ pub struct App {
     remember: bool,
     /// The folder kept last for the scratchpad.
     kept: Option<std::path::PathBuf>,
+    /// The NIRULINK handoff socket, open while the window is.
+    _handoff: Option<crate::nirulink_contract::Server>,
 }
 
 impl App {
@@ -176,6 +178,7 @@ impl App {
             cell_height: fonts.cell_h as u16,
         };
         let session = Session::start(spawn, size, tx, wake, shared_pal.clone())?;
+        let handoff = crate::handoff::serve(session.probe());
         x.text_cursor();
         let _ = x.set_icon(&window_icons(&pal));
         x.map()?;
@@ -227,6 +230,7 @@ impl App {
             confirm: None,
             remember,
             kept: None,
+            _handoff: handoff,
         })
     }
 

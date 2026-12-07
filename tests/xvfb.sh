@@ -18,7 +18,7 @@ export HOME=$SB/home XDG_CONFIG_HOME=$SB/config XDG_CACHE_HOME=$SB/cache \
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 # A free display: other tests may run their own Xvfb at the same time.
-n=$((40 + $$ % 20))
+n=${NIRUTERM_TEST_DISPLAY:-$((40 + $$ % 20))}
 while [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ]; do n=$((n + 1)); done
 D=:$n
 Xvfb "$D" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
@@ -371,4 +371,89 @@ xdotool windowfocus --sync "$SW"
 k "pwd > '$SB/scratch-pwd'; exit"
 [ "$(cat "$SB/scratch-pwd" 2>/dev/null)" = "$SB/scratch dir" ] || fail "the scratchpad opened in '$(cat "$SB/scratch-pwd" 2>/dev/null)'"
 echo "scratchpad folder ok"
+# Handoff (NIRULINK): a terminal started with a handed-over state opens in
+# its folder; its contract socket names the folder and a tmux session (never
+# what is on the screen); a terminal that ran tmux attaches over SSH (a
+# stand-in ssh records its arguments), or opens the folder only with
+# --detach-remote.
+mkdir -p "$HOME/proj/alpha" "$SB/fakebin"
+cat > "$SB/fakebin/ssh" <<SH
+#!/bin/sh
+printf '%s\n' "\$*" > "$SB/ssh-args"
+exec sleep 30
+SH
+chmod +x "$SB/fakebin/ssh"
+restore() { # FILE-NAME JSON-STATE DETACH
+    python3 - "$XDG_RUNTIME_DIR/nirulink/in" "$1" "$2" "$3" <<'PY'
+import json, os, sys, time
+d, name, state, detach = sys.argv[1:]
+os.makedirs(d, mode=0o700, exist_ok=True)
+p = os.path.join(d, name)
+fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, json.dumps({"v": 1, "source": "void3", "created": int(time.time()),
+    "options": {"detach_remote": detach == "1"}, "files": {},
+    "apps": [{"app": "niruterm", "state": json.loads(state)}]}).encode())
+os.close(fd)
+print(p)
+PY
+}
+dump() { # PID -> the state as JSON
+    python3 - "$XDG_RUNTIME_DIR/nirulink/app/$1.sock" <<'PY'
+import json, socket, struct, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+s.connect(sys.argv[1])
+b = json.dumps({"op": "handoff.dump", "v": 1}).encode()
+s.sendall(struct.pack(">I", len(b)) + b)
+def rd(n):
+    out = b""
+    while len(out) < n:
+        c = s.recv(n - len(out))
+        if not c:
+            raise SystemExit("short reply")
+        out += c
+    return out
+n = struct.unpack(">I", rd(4))[0]
+print(json.dumps(json.loads(rd(n))["windows"][0]["state"], sort_keys=True))
+PY
+}
+F=$(restore one.json '{"v":1,"cwd":"~/proj/alpha","tmux":null}' 0)
+NIRULINK_RESTORE=$F "$BIN" --class handoff1 -e bash --norc 2>>"$SB/err" &
+H1=$!
+PIDS="$PIDS $H1"
+sleep 1.2
+[ ! -e "$F" ] || fail 'the restore file was not used up'
+[ "$(readlink /proc/$(cat /proc/$H1/task/$H1/children | cut -d' ' -f1)/cwd)" = "$HOME/proj/alpha" ] ||
+    fail "the handed-over terminal is not in its folder"
+S=$(dump $H1) || fail "no handoff dump"
+[ "$S" = '{"cwd": "~/proj/alpha", "tmux": null, "v": 1}' ] || fail "dump: $S"
+tr '\0' '\n' </proc/$(cat /proc/$H1/task/$H1/children | cut -d' ' -f1)/environ | grep -q NIRULINK_RESTORE &&
+    fail 'NIRULINK_RESTORE leaked into the shell'
+kill $H1
+F=$(restore two.json '{"v":1,"cwd":"~/proj/alpha","tmux":{"session":"work"}}' 0)
+PATH="$SB/fakebin:$PATH" NIRULINK_RESTORE=$F "$BIN" --class handoff2 2>>"$SB/err" &
+PIDS="$PIDS $!"
+sleep 1.2
+[ "$(cat "$SB/ssh-args" 2>/dev/null)" = "-t void3 tmux attach -t work" ] ||
+    fail "tmux was not attached over ssh: '$(cat "$SB/ssh-args" 2>/dev/null)'"
+F=$(restore three.json '{"v":1,"cwd":"~/proj/alpha","tmux":{"session":"work"}}' 1)
+rm -f "$SB/ssh-args"
+PATH="$SB/fakebin:$PATH" NIRULINK_RESTORE=$F "$BIN" --class handoff3 -e bash --norc 2>>"$SB/err" &
+H3=$!
+PIDS="$PIDS $H3"
+sleep 1.2
+[ ! -e "$SB/ssh-args" ] || fail 'ssh ran despite --detach-remote'
+S=$(dump $H3) || fail "no handoff dump"
+case $S in *'"cwd": "~/proj/alpha"'*) ;; *) fail "detach-remote dump: $S" ;; esac
+if command -v tmux >/dev/null 2>&1; then
+    # A tmux client in the terminal is named in the dump.
+    TMUX_TMPDIR=$SB "$BIN" --class handoff4 -e tmux -L niruterm-test new -s e2e 2>>"$SB/err" &
+    H4=$!
+    PIDS="$PIDS $H4"
+    sleep 1.5
+    S=$(dump $H4) || fail "no handoff dump"
+    case $S in *'"tmux": {"session": "e2e"}'*) ;; *) fail "tmux dump: $S" ;; esac
+    TMUX_TMPDIR=$SB tmux -L niruterm-test kill-server 2>/dev/null || true
+fi
+echo "handoff (folder, tmux over ssh, --detach-remote, dump) ok"
 echo PASS

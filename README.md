@@ -51,6 +51,10 @@ Measured on the same machine in the same X server (Debian 13).
 - **New window in the same folder:** Ctrl+Shift+N opens a NIRUTERM in the
   folder the shell is in: the one it reports (OSC 7, sent by NIRUPROMPT and
   fish), else the folder of the program in the foreground.
+- **Session handoff:** `nirux handoff HOST` brings a terminal over in the
+  folder it was in, and a tmux session that ran in it is attached again over
+  SSH (`--detach-remote`: the folder only). The screen and the history stay
+  on the source.
 - **The scratchpad remembers its folder:** the NIRUWM scratchpad
   (`niruterm --class scratchpad`) opens in the folder it had last, after a
   restart or a new login. Only the path is kept, in

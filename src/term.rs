@@ -271,6 +271,34 @@ impl Session {
     /// foreground, else the folder of the program in the foreground, else
     /// the shell's own.
     pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.probe().cwd()
+    }
+
+    /// What the handoff contract reads from its own thread.
+    pub fn probe(&self) -> Probe {
+        Probe {
+            pty: self.pty.clone(),
+            reported: self.reported.clone(),
+        }
+    }
+}
+
+/// The folder and the shell of a terminal, readable from another thread
+/// (the handoff contract).
+#[derive(Clone)]
+pub struct Probe {
+    pty: Arc<Mutex<tty::Pty>>,
+    reported: Arc<Mutex<Option<std::path::PathBuf>>>,
+}
+
+impl Probe {
+    /// The process the terminal started (the shell).
+    pub fn shell_pid(&self) -> Option<i32> {
+        Some(self.pty.lock().ok()?.child().id() as i32)
+    }
+
+    /// See [`Session::cwd`].
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
         let (shell, fg) = {
             use std::os::fd::AsRawFd;
             let p = self.pty.lock().ok()?;

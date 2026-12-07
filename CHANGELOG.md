@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+- **Session handoff** (`nirux handoff HOST`, NIRULINK 0.2): a terminal comes
+  over in the folder it was in. A terminal that ran tmux attaches to the same
+  session on the source with `ssh -t HOST tmux attach -t NAME`, live; with
+  `nirux handoff HOST --detach-remote` it opens the folder only. The screen
+  and the history are never handed over. NIRUTERM answers the NIRULINK app
+  contract on `$XDG_RUNTIME_DIR/nirulink/app/PID.sock` (one thread blocked in
+  `accept`, no wakeups) and takes a handed-over state at start from
+  `NIRULINK_RESTORE`, which it never passes on to the shell. Only safe host
+  and session names reach `ssh`.
+- Binary 2,120,344 to 2,241,600 bytes (+5.7 %: `serde_json` and the contract
+  socket); first frame unchanged within noise (median 66 ms against 84 ms for
+  0.3.0 in the same busy Xvfb), RSS 13.1 to 13.2 MB.
+- `tests/xvfb.sh` checks the handoff (folder, tmux over SSH with a stand-in
+  `ssh`, `--detach-remote`, the dump) and takes `NIRUTERM_TEST_DISPLAY` to
+  pick its display.
+
 ## 0.3.0
 
 - **Paste protection.** A paste that would run at once (a line break while
