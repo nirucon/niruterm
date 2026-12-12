@@ -136,6 +136,9 @@ pub struct Spawn {
     pub args: Vec<String>,
     pub dir: Option<std::path::PathBuf>,
     pub scrollback: usize,
+    /// The terminal font draws the Nirufont icons: `NIRUFONT_ICONS=1` (else 0)
+    /// tells NIRUPROMPT and other programs inside that they can be used.
+    pub icons: bool,
 }
 
 impl Session {
@@ -154,6 +157,9 @@ impl Session {
             "TERM_PROGRAM_VERSION".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
         );
+        // Always set, so a value inherited from another terminal is replaced.
+        let icons = if spawn.icons { "1" } else { "0" };
+        env.insert("NIRUFONT_ICONS".to_string(), icons.to_string());
         if let Some(sh) = spawn.shell_env {
             env.insert("SHELL".to_string(), sh);
         }

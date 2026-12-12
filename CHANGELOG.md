@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0 (2026-12-12)
+
+- **Nirufont Mono is the default font.** The default family is now
+  `Nirufont Mono,JetBrainsMono Nerd Font,JetBrains Mono,DejaVu Sans Mono`, so
+  the old fonts remain the fallback on a system without Nirufont. With
+  `ligatures = true` and no `font` set, NIRUTERM takes Nirufont Mono Lig
+  first. A `font` in config.toml still wins.
+- **Nirufont icons on two cells.** A terminal gives a private-use character
+  one column; a 2-cell Nirufont icon (git-branch, dir-repo, ...) followed by a
+  blank cell is now drawn over both cells at full size instead of shrunk.
+- **`NIRUFONT_ICONS`.** NIRUTERM sets `NIRUFONT_ICONS=1` for the programs
+  inside when its font draws the Nirufont icons, and `0` when it does not (an
+  inherited value is replaced).
+- **NIRUPROMPT with Nirufont icons.** When the terminal says it has them
+  (`NIRUFONT_ICONS=1`), the nirux, powerline and minimal styles draw the git
+  states (branch, staged, changed, untracked, conflicts, ahead, behind,
+  stashes, clean), the repository or read-only folder, the exit status, jobs,
+  the SSH session, root and the Python environment with Nirufont icons, and
+  the powerline arrows from Nirufont. Everywhere else (kitty, the console, a
+  font without the icons) the prompt keeps the classic characters it had, so
+  it stays readable. The runes, ascii and c64 styles keep their own look.
+- New prompt settings in `~/.config/nirux/prompt.toml`: `icons = "auto"`
+  (default; `"nirufont"` or `"classic"` decide for good, also as
+  `NIRUPROMPT_ICONS`) and `git_untracked = true` (count untracked files with
+  the icons; `false` for very large work trees). `niruprompt icons [MODE]`
+  shows or sets the mode. The git marks use one `git status --porcelain=v2`
+  with the same 150 ms limit as before.
+
 ## 0.4.0
 
 - **Session handoff** (`nirux handoff HOST`, NIRULINK 0.2): a terminal comes

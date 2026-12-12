@@ -132,7 +132,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(spawn: Spawn, opts: Options, started: Instant) -> Res<Self> {
+    pub fn new(mut spawn: Spawn, opts: Options, started: Instant) -> Res<Self> {
         let settings = palette::settings();
         let pal = palette::load(&settings);
         // The window is opened at kitty's default size (1200 x 760).
@@ -145,6 +145,7 @@ impl App {
         let dpi = crate::font::dpi_scale(x.xft_dpi());
         let mut fonts = Fonts::new(
             settings.font.as_deref(),
+            settings.ligatures,
             settings.font_size,
             dpi,
             settings.line_height,
@@ -177,6 +178,7 @@ impl App {
             cell_width: fonts.cell_w as u16,
             cell_height: fonts.cell_h as u16,
         };
+        spawn.icons = fonts.has_icons();
         let session = Session::start(spawn, size, tx, wake, shared_pal.clone())?;
         let handoff = crate::handoff::serve(session.probe());
         x.text_cursor();
@@ -1465,7 +1467,20 @@ impl App {
         let mut run = String::new();
         for (i, c) in cells.iter().enumerate() {
             let (x, y) = (pad + c.col * cw, pad + c.row * ch);
-            let span = if c.wide { 2 } else { 1 };
+            // A 2-cell Nirufont icon has one column, as in every terminal;
+            // it is drawn over the blank cell after it, if there is one.
+            let span = if c.wide
+                || (crate::font::two_cell_icon(c.c)
+                    && cells.get(i + 1).is_some_and(|n| {
+                        n.row == c.row
+                            && n.col == c.col + 1
+                            && (n.c == ' ' || n.c == '\0')
+                            && n.extra.is_none()
+                    })) {
+                2
+            } else {
+                1
+            };
             if ligatures && i >= looked_until && crate::font::joins(c.c) && c.extra.is_none() {
                 // The run of punctuation in the same colour and style.
                 run.clear();

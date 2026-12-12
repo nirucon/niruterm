@@ -59,8 +59,8 @@ Measured on the same machine in the same X server (Debian 13).
   (`niruterm --class scratchpad`) opens in the folder it had last, after a
   restart or a new login. Only the path is kept, in
   `~/.local/state/niruterm/scratchpad-folder`.
-- **Ligatures** for programming fonts (JetBrains Mono, Fira Code, Cascadia
-  Code), off by default: `ligatures = true` joins operators such as `->`,
+- **Ligatures** for programming fonts (Nirufont Mono Lig, JetBrains Mono,
+  Fira Code, Cascadia Code), off by default: `ligatures = true` joins operators such as `->`,
   `=>`, `!=`, `===`, `<=` and `&&` with the font's own rules. Only runs of
   symbols are joined, never letters, and every glyph stays on its cells.
 - **Links:** Ctrl+click opens a URL or an OSC 8 link.
@@ -117,7 +117,7 @@ The prompt keys need a shell that sends the OSC 133 marks: bash or fish with
 `~/.config/niruterm/config.toml` (every key is optional):
 
 ```toml
-font = "JetBrainsMono Nerd Font"   # a fontconfig family
+font = "Nirufont Mono"             # a fontconfig family (default: Nirufont Mono, then JetBrains Mono)
 font_size = 12.0                    # points; kitty's size when unset
 padding = 10
 line_height = 1.0
@@ -137,6 +137,13 @@ background = "#101010"
 color4 = "#88aacc"
 ```
 
+The default font is Nirufont Mono, with JetBrainsMono Nerd Font, JetBrains
+Mono and DejaVu Sans Mono after it when Nirufont is not installed; with
+`ligatures = true` and no `font`, Nirufont Mono Lig. Nirufont icons that are
+two cells wide are drawn over the blank cell after them. NIRUTERM sets
+`NIRUFONT_ICONS=1` for the programs inside when its font has the Nirufont
+icons (else `0`).
+
 `ligatures` is read when the window opens. With ligatures on, a block
 cursor shows the plain character under it.
 
@@ -153,6 +160,7 @@ folders and other files open with `xdg-open`. Notifications are sent with
 niruprompt install bash|fish        load it in new shells
 niruprompt style [NAME]             nirux, runes, ascii, powerline, minimal, c64
 niruprompt styles                   preview every style
+niruprompt icons [MODE]             auto, nirufont or classic
 niruprompt alias list|add NAME COMMAND|rm NAME
 ```
 
@@ -164,6 +172,21 @@ niruprompt alias list|add NAME COMMAND|rm NAME
   (and `*` for changes, with a 150 ms limit so big repositories never slow it
   down), the time of the last long command, background jobs, the Python
   virtual environment, and `user@host` over SSH or as root.
+- **Nirufont icons** when the terminal has them: in NIRUTERM with Nirufont
+  Mono (it sets `NIRUFONT_ICONS=1`) the nirux, powerline and minimal styles
+  show the git states (staged, changed, untracked, conflicts, ahead, behind,
+  stashes, clean), a repository or read-only folder, the exit status, jobs
+  and the SSH session as icons. In other terminals the classic characters
+  stay, which every font has. `~/.config/nirux/prompt.toml`:
+
+  ```toml
+  icons = "auto"        # auto (NIRUFONT_ICONS=1 decides), nirufont, classic
+  git_untracked = true  # count untracked files (Nirufont icons only)
+  git_changes = true    # run git status at all
+  ```
+
+  `NIRUPROMPT_ICONS` overrides `icons` for one shell. For kitty with Nirufont
+  Mono, `env NIRUFONT_ICONS=1` in kitty.conf turns the icons on there too.
 - **Aliases** from one file, `~/.config/nirux/aliases.toml`: aliases in
   bash, abbreviations in fish (they expand as you type).
 - **bash** gets a large history shared between terminals without

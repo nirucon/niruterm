@@ -11,6 +11,7 @@
 //! never joined: `fi` stays two letters, as a terminal expects.
 use crate::canvas::{Canvas, Rect};
 use ab_glyph::{point, Font, FontArc, FontRef, GlyphId, PxScale, ScaleFont};
+use nirufont_icons as nf;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -54,7 +55,23 @@ pub struct Fonts {
     family: String,
 }
 
-const DEFAULT_FAMILY: &str = "JetBrainsMono Nerd Font,JetBrains Mono,DejaVu Sans Mono";
+/// Nirufont Mono first (its icons are in the font), the old fonts after it
+/// for a system without Nirufont.
+const DEFAULT_FAMILY: &str =
+    "Nirufont Mono,JetBrainsMono Nerd Font,JetBrains Mono,DejaVu Sans Mono";
+/// The default with `ligatures = true`: the same font with programming
+/// ligatures (Nirufont Mono has none).
+const DEFAULT_FAMILY_LIG: &str =
+    "Nirufont Mono Lig,Nirufont Mono,JetBrainsMono Nerd Font,JetBrains Mono,DejaVu Sans Mono";
+
+/// The family the terminal asks fontconfig for: the user's font wins.
+pub fn family_for(user: Option<&str>, ligatures: bool) -> &str {
+    match user {
+        Some(f) if !f.trim().is_empty() => f,
+        _ if ligatures => DEFAULT_FAMILY_LIG,
+        _ => DEFAULT_FAMILY,
+    }
+}
 
 fn fc_match(pattern: &str) -> Option<String> {
     let out = std::process::Command::new("fc-match")
@@ -84,11 +101,12 @@ pub fn dpi_scale(xft_dpi: Option<f32>) -> f32 {
 impl Fonts {
     pub fn new(
         family: Option<&str>,
+        ligatures: bool,
         points: f32,
         dpi: f32,
         line_height: f32,
     ) -> Result<Self, String> {
-        let family = family.unwrap_or(DEFAULT_FAMILY).to_string();
+        let family = family_for(family, ligatures).to_string();
         let mut loaded: HashMap<String, FontArc> = HashMap::new();
         let mut bytes: HashMap<String, &'static [u8]> = HashMap::new();
         let mut face = |style: &str| -> Result<(FontArc, &'static [u8]), String> {
@@ -156,6 +174,11 @@ impl Fonts {
         } else {
             None
         };
+    }
+
+    /// True when the main face carries the Nirufont icons (Nirufont Mono).
+    pub fn has_icons(&self) -> bool {
+        self.faces[0].glyph_id(nf::GIT_BRANCH).0 != 0
     }
 
     pub fn ligatures(&self) -> bool {
@@ -259,7 +282,8 @@ impl Fonts {
         if draw_special(cv, x, y, self.cell_w * cells, self.cell_h, c, color) {
             return;
         }
-        let key = (c, style);
+        // The same icon may be drawn on one cell or two.
+        let key = (c, style | if cells > 1 { 8 } else { 0 });
         if !self.cache.contains_key(&key) {
             let m = self.rasterise(c, style, cells);
             self.cache.insert(key, m);
@@ -308,6 +332,11 @@ fn mask(face: &FontArc, id: GlyphId, px: f32) -> Option<Mask> {
         y: b.min.y.floor() as i32,
         coverage,
     })
+}
+
+/// A Nirufont icon drawn two cells wide (terminals give it one column).
+pub fn two_cell_icon(c: char) -> bool {
+    (c as u32) >= nf::FIRST && nf::cells(c) == Some(2)
 }
 
 /// Characters that may be joined: the ASCII punctuation programming

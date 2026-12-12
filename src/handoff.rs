@@ -209,6 +209,7 @@ mod tests {
             args: vec![],
             dir: None,
             scrollback: 100,
+            icons: false,
         }
     }
 

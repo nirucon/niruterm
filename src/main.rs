@@ -58,6 +58,7 @@ fn main() {
         args: Vec::new(),
         dir: None,
         scrollback: 10_000,
+        icons: false,
     };
     let mut opts = app::Options::default();
     if args.peek().map(String::as_str) == Some("icat") {
