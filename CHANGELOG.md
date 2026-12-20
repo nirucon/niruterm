@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0 (2026-12-20)
+
+- **RETROMODE.** `niruterm retromode [PROFILE]` turns NIRUTERM into a home
+  computer of the early eighties: the whole screen, a border around the
+  text, light blue on blue, a blinking block cursor and READY. above the
+  cursor when a command has finished. The first profile is `c64`; a profile
+  is a TOML file (palette, colours, character set, border, start screen,
+  READY text, built-in commands), so other machines can be added as data,
+  and a file in `~/.config/niruterm/retromode/` replaces or adds one.
+- **NIRUPIX 8,** an original 8x8 character set with upper and lower case
+  (and the Swedish letters), drawn at a whole-number scale chosen from the
+  screen height (about 30 rows) with as many columns as fit the width, so a
+  wide screen gets more of them. Ctrl+Plus and Ctrl+Minus change the scale,
+  Ctrl+0 picks it again. Colours of programs are drawn with the 16 colours
+  of the profile.
+- **The CRT look** (on by default, `crt = false` turns it off): scan lines
+  and a soft glow to the right of every lit pixel. Both are drawn with the
+  frame, so an idle screen uses no CPU; the blinking cursor redraws only its
+  own cell.
+- **Your own shell** (fish or bash with their configuration; bash for other
+  shells) runs every line. Built-ins, in any case: MUSIC ON, MUSIC OFF,
+  MUSIC NEXT (SID tunes from `~/Music/SID` with sidplayfp; they stop when the
+  screen locks and when the window closes), LOAD "$",8 (the folder as a disk
+  directory), LOAD "NAME",8 (into a folder), LIST (the commands typed so far
+  as program lines), RUN and RUN 20, POKE 53280,X / 53281,X / 646,X (border,
+  background and text colour, kept for the next session), RETRO RESET, SYS
+  64738 (cold start), HELP and EXIT.
+- The start screen shows this machine: `**** NIRUX RETROMODE C64 ****` and
+  its memory and free memory.
+- `niruterm retromode --toggle` closes the open RETROMODE window (NIRUWM's
+  Super+Ctrl+R); `--list` names the profiles. Settings in
+  `~/.config/niruterm/retromode.toml`: `profile`, `scale`, `crt`,
+  `music_on_start`, `music_folder`.
+- tests/retromode.sh: RETROMODE end to end in a private Xvfb for bash and
+  fish (colours, built-ins, music with a silent stand-in player, the lock,
+  the scale, idle CPU, the toggle).
+
 ## 0.5.0 (2026-12-12)
 
 - **Nirufont Mono is the default font.** The default family is now

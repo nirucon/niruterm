@@ -152,6 +152,57 @@ its own window for editors that have one (VS Code, gedit, Kate and others);
 folders and other files open with `xdg-open`. Notifications are sent with
 `notify-send`, or `gdbus` when it is missing.
 
+## RETROMODE
+
+```text
+niruterm retromode [PROFILE] [--toggle] [--list]
+```
+
+NIRUTERM as a home computer of the early eighties, on the whole screen: a
+border around the text, light blue on blue, a blinking block cursor, and
+READY. above the cursor when a command has finished. The first profile is
+`c64` (`nirux retromode` and Super+Ctrl+R in NIRUX). The text is drawn in
+NIRUPIX 8, an original 8x8 character set with upper and lower case, at a
+whole-number scale chosen from the screen height (about 30 rows); the columns
+fill the width. Ctrl+Plus and Ctrl+Minus change the scale, Ctrl+0 picks it
+again. With the CRT look (default) there are scan lines and a soft glow; an
+idle screen uses no CPU.
+
+Your own shell runs every line (fish or bash, with their configuration;
+another login shell gets bash). These built-ins work in any case, with or
+without spaces:
+
+| Command | |
+|---|---|
+| `MUSIC ON`, `MUSIC OFF`, `MUSIC NEXT` | SID tunes from `~/Music/SID` (sidplayfp); they stop when the screen locks and when the window closes |
+| `LOAD "$",8` | the folder as a disk directory |
+| `LOAD "NAME",8` | go into a folder |
+| `LIST` | the commands typed so far, as program lines 10, 20, 30 |
+| `RUN`, `RUN 20` | run the last one, or line 20, again |
+| `POKE 53280,X`, `POKE 53281,X`, `POKE 646,X` | border, background and text colour (0 to 15), kept for the next session |
+| `RETRO RESET` | the profile's colours again |
+| `SYS 64738` | a cold start: the start screen |
+| `HELP`, `EXIT` | |
+
+`~/.config/niruterm/retromode.toml` (every key is optional; NIRUSETTINGS
+shows them under Appearance):
+
+```toml
+profile = "last"          # the profile a bare start opens: last, or a name
+scale = 0                 # 0 picks it from the screen height, else 1 to 16
+crt = true                # scan lines and a soft glow
+music_on_start = false    # start the music with the window
+music_folder = "~/Music/SID"
+```
+
+A profile is data: `src/retro/profiles/c64.toml` lists its 16 colours, the
+start colours, how the terminal's colours map to them, the character set,
+the border, the rows it aims for, the start screen, the READY text and the
+built-ins it knows. A file of the same name in
+`~/.config/niruterm/retromode/` replaces it; a new file there is a new
+profile (`niruterm retromode NAME`). The POKE colours and the profile used
+last are kept in `~/.local/state/niruterm/retromode.toml`.
+
 ## NIRUPROMPT: prompt, aliases and history
 
 `niruprompt` comes with NIRUTERM and works in any terminal, for bash and fish:

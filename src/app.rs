@@ -21,6 +21,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
+mod retro_view;
+
 /// Turns pasted text into the escape sequence a program asked for (OSC 52).
 type Formatter = Arc<dyn Fn(&str) -> String + Sync + Send>;
 
@@ -45,6 +47,8 @@ pub struct Options {
     pub class: Option<String>,
     /// Keep the window open after the program ends, until a key is pressed.
     pub hold: bool,
+    /// RETROMODE: the profile and its folder (`niruterm retromode`).
+    pub retro: Option<crate::retro::Start>,
 }
 
 /// A scaled picture and the picture it was scaled from.
@@ -129,12 +133,15 @@ pub struct App {
     kept: Option<std::path::PathBuf>,
     /// The NIRULINK handoff socket, open while the window is.
     _handoff: Option<crate::nirulink_contract::Server>,
+    /// RETROMODE, when the window is one.
+    retro: Option<retro_view::Retro>,
 }
 
 impl App {
-    pub fn new(mut spawn: Spawn, opts: Options, started: Instant) -> Res<Self> {
-        let settings = palette::settings();
-        let pal = palette::load(&settings);
+    pub fn new(mut spawn: Spawn, mut opts: Options, started: Instant) -> Res<Self> {
+        let mut settings = palette::settings();
+        let mut pal = palette::load(&settings);
+        let mut retro = opts.retro.take().map(retro_view::Retro::new);
         // The window is opened at kitty's default size (1200 x 760).
         let x = X::open(
             1200,
@@ -152,8 +159,19 @@ impl App {
         )?;
         fonts.set_ligatures(settings.ligatures);
         let pad = settings.padding;
-        let cols = ((1200 - 2 * pad) / fonts.cell_w).max(2) as usize;
-        let lines = ((760 - 2 * pad) / fonts.cell_h).max(1) as usize;
+        let (mut win_w, mut win_h) = (1200, 760);
+        let mut cols = ((1200 - 2 * pad) / fonts.cell_w).max(2) as usize;
+        let mut lines = ((760 - 2 * pad) / fonts.cell_h).max(1) as usize;
+        if let Some(r) = retro.as_mut() {
+            // The text area is known before the shell starts, so its start
+            // screen is laid out for the real size.
+            (win_w, win_h) = x.start_fullscreen()?;
+            retro_view::fit(r, &mut fonts, win_w, win_h);
+            cols = r.layout.cols;
+            lines = r.layout.rows;
+            settings.cursor_blink = true;
+            pal = r.palette();
+        }
         let wake = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         if inotify >= 0 {
@@ -187,8 +205,8 @@ impl App {
         let points = settings.font_size;
         let remember =
             settings.remember_folder && opts.class.as_deref() == Some(crate::folder::SCRATCHPAD);
-        Ok(App {
-            cv: Canvas::new(1200, 760),
+        let mut app = App {
+            cv: Canvas::new(win_w, win_h),
             x,
             fonts,
             settings,
@@ -233,17 +251,35 @@ impl App {
             remember,
             kept: None,
             _handoff: handoff,
-        })
+            retro,
+        };
+        app.retro_open();
+        Ok(app)
     }
 
     fn pad(&self) -> i32 {
         self.settings.padding
     }
 
+    /// The top-left corner of the text: the padding, or in RETROMODE the
+    /// corner inside the border.
+    fn origin(&self) -> (i32, i32) {
+        match &self.retro {
+            Some(r) => (r.layout.x, r.layout.y),
+            None => (self.pad(), self.pad()),
+        }
+    }
+
     fn relayout(&mut self) {
         let pad = self.pad();
-        let cols = ((self.cv.w - 2 * pad) / self.fonts.cell_w).max(2) as usize;
-        let lines = ((self.cv.h - 2 * pad) / self.fonts.cell_h).max(1) as usize;
+        let mut cols = ((self.cv.w - 2 * pad) / self.fonts.cell_w).max(2) as usize;
+        let mut lines = ((self.cv.h - 2 * pad) / self.fonts.cell_h).max(1) as usize;
+        if self.retro.is_some() {
+            self.retro_layout();
+            if let Some(r) = &self.retro {
+                (cols, lines) = (r.layout.cols, r.layout.rows);
+            }
+        }
         self.cols = cols;
         self.lines = lines;
         self.session.resize(WindowSize {
@@ -257,6 +293,16 @@ impl App {
     }
 
     fn set_points(&mut self, pt: f32) {
+        if self.retro.is_some() {
+            let step = if pt == self.base_points {
+                0
+            } else if pt > self.points {
+                1
+            } else {
+                -1
+            };
+            return self.retro_scale(step);
+        }
         self.points = pt.clamp(6.0, 48.0);
         self.fonts
             .set_size(self.points * self.dpi, self.settings.line_height);
@@ -269,7 +315,13 @@ impl App {
             self.fonts.set_ligatures(self.settings.ligatures);
             self.dirty = true;
         }
-        let p = palette::load(&self.settings);
+        let p = match &self.retro {
+            Some(r) => {
+                self.settings.cursor_blink = true;
+                r.palette()
+            }
+            None => palette::load(&self.settings),
+        };
         if p != self.pal {
             self.pal = p.clone();
             if let Ok(mut s) = self.shared_pal.lock() {
@@ -310,6 +362,9 @@ impl App {
             self.x.c.stream().as_raw_fd()
         };
         while !self.quit {
+            if retro_view::TERMINATED.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             while let Some(ev) = self.x.c.poll_for_event()? {
                 self.event(ev)?;
             }
@@ -331,13 +386,21 @@ impl App {
                 self.toast = None;
                 self.dirty = true;
             }
-            if self.settings.cursor_blink
-                && self.focused
-                && self.blink_at.elapsed() >= Duration::from_millis(530)
-            {
+            if let Some(r) = self.retro.as_mut() {
+                if r.tune_toast.as_ref().is_some_and(|t| Instant::now() >= t.1) {
+                    r.tune_toast = None;
+                    self.dirty = true;
+                }
+            }
+            let blink = self.blink_period();
+            if self.settings.cursor_blink && self.focused && self.blink_at.elapsed() >= blink {
                 self.blink_on = !self.blink_on;
                 self.blink_at = Instant::now();
-                self.dirty = true;
+                match self.retro.as_mut() {
+                    // Only the cursor's cell, unless the screen changed.
+                    Some(r) if !self.dirty => r.blink_due = true,
+                    _ => self.dirty = true,
+                }
             }
             if self.dirty {
                 // At most about 120 frames a second: a flood of output is
@@ -359,6 +422,8 @@ impl App {
                     }
                     continue;
                 }
+            } else if self.retro.as_ref().is_some_and(|r| r.blink_due) {
+                self.retro_blink()?;
             }
             self.x.c.flush()?;
             let mut timeout: i32 = -1;
@@ -379,7 +444,10 @@ impl App {
                 at(t.saturating_duration_since(Instant::now()));
             }
             if self.settings.cursor_blink && self.focused {
-                at(Duration::from_millis(530).saturating_sub(self.blink_at.elapsed()));
+                at(blink.saturating_sub(self.blink_at.elapsed()));
+            }
+            if let Some(t) = self.retro_deadline() {
+                at(t.saturating_duration_since(Instant::now()));
             }
             let mut fds = [
                 libc::pollfd {
@@ -409,16 +477,45 @@ impl App {
                 }
             }
             if n == 3 && fds[2].revents & libc::POLLIN != 0 {
+                // Events of RETROMODE's folder are requests; the others are
+                // the theme.
+                let retro_wd = self.retro.as_ref().map_or(-1, |r| r.wd);
+                let (mut theme, mut retro) = (false, false);
                 let mut buf = [0u8; 4096];
-                while unsafe {
-                    libc::read(
-                        self.inotify,
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        buf.len(),
-                    )
-                } > 0
-                {}
-                self.theme_reload = Some(Instant::now() + Duration::from_millis(150));
+                loop {
+                    let got = unsafe {
+                        libc::read(
+                            self.inotify,
+                            buf.as_mut_ptr() as *mut libc::c_void,
+                            buf.len(),
+                        )
+                    };
+                    if got <= 0 {
+                        break;
+                    }
+                    let mut at = 0usize;
+                    let head = std::mem::size_of::<libc::inotify_event>();
+                    while at + head <= got as usize {
+                        // SAFETY: the kernel wrote whole events into buf.
+                        let ev = unsafe {
+                            std::ptr::read_unaligned(
+                                buf.as_ptr().add(at) as *const libc::inotify_event
+                            )
+                        };
+                        if ev.wd == retro_wd {
+                            retro = true;
+                        } else {
+                            theme = true;
+                        }
+                        at += head + ev.len as usize;
+                    }
+                }
+                if theme {
+                    self.theme_reload = Some(Instant::now() + Duration::from_millis(150));
+                }
+                if retro {
+                    self.retro_requests();
+                }
             }
         }
         Ok(())
@@ -426,6 +523,8 @@ impl App {
 
     fn note(&mut self, n: Note) {
         match n {
+            // RETROMODE keeps the profile's title.
+            Note::Title(_) if self.retro.is_some() => {}
             Note::Title(t) => {
                 let t = t.unwrap_or_else(|| "NIRUTERM".into());
                 let _ = self.x.set_title(&t);
@@ -499,6 +598,11 @@ impl App {
                 if e.window == self.x.root && e.atom == self.x.atoms.niruwm_theme {
                     // NIRUX rewrites the palette file after the theme change.
                     self.theme_reload = Some(Instant::now() + Duration::from_millis(400));
+                }
+                if e.window == self.x.root
+                    && self.retro.as_ref().is_some_and(|r| r.lock_atom == e.atom)
+                {
+                    self.retro_lock_changed();
                 }
             }
             Event::FocusIn(_) => {
@@ -711,6 +815,16 @@ impl App {
         }
         if self.search.is_some() && self.search_key(sym, ctrl, shift) {
             return;
+        }
+        // RETROMODE: Ctrl+Plus and Ctrl+Minus change the scale, Ctrl+0 picks
+        // it from the screen again.
+        if self.retro.is_some() && ctrl && !shift && !alt {
+            match sym {
+                0x2b | 0x3d | 0xffab => return self.retro_scale(1),
+                0x2d | 0xffad => return self.retro_scale(-1),
+                0x30 | 0xffb0 => return self.retro_scale(0),
+                _ => {}
+            }
         }
         // Terminal shortcuts (as kitty).
         if ctrl && shift {
@@ -1110,10 +1224,10 @@ impl App {
     // --------------------------------------------------------------- mouse
 
     fn cell_at(&self, x: i32, y: i32) -> (Point, Side) {
-        let pad = self.pad();
-        let col = ((x - pad).max(0) / self.fonts.cell_w).min(self.cols as i32 - 1);
-        let row = ((y - pad).max(0) / self.fonts.cell_h).min(self.lines as i32 - 1);
-        let rel = (x - pad) - col * self.fonts.cell_w;
+        let (ox, oy) = self.origin();
+        let col = ((x - ox).max(0) / self.fonts.cell_w).min(self.cols as i32 - 1);
+        let row = ((y - oy).max(0) / self.fonts.cell_h).min(self.lines as i32 - 1);
+        let rel = (x - ox) - col * self.fonts.cell_w;
         let side = if rel * 2 < self.fonts.cell_w {
             Side::Left
         } else {
@@ -1139,9 +1253,9 @@ impl App {
         if motion && !mode.intersects(TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG) {
             return true;
         }
-        let pad = self.pad();
-        let col = ((x - pad).max(0) / self.fonts.cell_w).min(self.cols as i32 - 1) + 1;
-        let row = ((y - pad).max(0) / self.fonts.cell_h).min(self.lines as i32 - 1) + 1;
+        let (ox, oy) = self.origin();
+        let col = ((x - ox).max(0) / self.fonts.cell_w).min(self.cols as i32 - 1) + 1;
+        let row = ((y - oy).max(0) / self.fonts.cell_h).min(self.lines as i32 - 1) + 1;
         let mut code: u32 = match btn {
             1 => 0,
             2 => 1,
@@ -1264,10 +1378,10 @@ impl App {
         if self.selecting && state.contains(KeyButMask::BUTTON1) {
             let (pt, side) = self.cell_at(x, y);
             // Dragging above or below the window scrolls the history.
-            let pad = self.pad();
-            if y < pad {
+            let (_, oy) = self.origin();
+            if y < oy {
                 self.session.term.lock().scroll_display(Scroll::Delta(1));
-            } else if y > self.cv.h - pad {
+            } else if y > self.cv.h - oy {
                 self.session.term.lock().scroll_display(Scroll::Delta(-1));
             }
             if let Some(s) = self.session.term.lock().selection.as_mut() {
@@ -1357,9 +1471,11 @@ impl App {
     fn draw(&mut self) {
         let pal = self.pal.clone();
         let (cw, ch, pad) = (self.fonts.cell_w, self.fonts.cell_h, self.pad());
+        let (ox, oy) = self.origin();
         let (w, h) = (self.cv.w, self.cv.h);
         self.cv.reset_clip();
         self.cv.fill(Rect::new(0, 0, w, h), pal.bg);
+        self.retro_border();
         let term = self.session.term.clone();
         let t = term.lock();
         let content = t.renderable_content();
@@ -1408,6 +1524,10 @@ impl App {
             }
             let mut fg = self.color(cell.fg, colors);
             let mut bg = self.color(cell.bg, colors);
+            if let Some(r) = &self.retro {
+                fg = r.quantize(fg, false);
+                bg = r.quantize(bg, true);
+            }
             if flags.contains(Flags::DIM) {
                 fg = crate::canvas::mix(fg, bg, 0.33);
             }
@@ -1454,7 +1574,7 @@ impl App {
             if c.bg != pal.bg {
                 let span = if c.wide { 2 } else { 1 };
                 self.cv.fill(
-                    Rect::new(pad + c.col * cw, pad + c.row * ch, cw * span, ch),
+                    Rect::new(ox + c.col * cw, oy + c.row * ch, cw * span, ch),
                     c.bg,
                 );
             }
@@ -1466,7 +1586,7 @@ impl App {
         let mut looked_until = 0;
         let mut run = String::new();
         for (i, c) in cells.iter().enumerate() {
-            let (x, y) = (pad + c.col * cw, pad + c.row * ch);
+            let (x, y) = (ox + c.col * cw, oy + c.row * ch);
             // A 2-cell Nirufont icon has one column, as in every terminal;
             // it is drawn over the blank cell after it, if there is one.
             let span = if c.wide
@@ -1556,8 +1676,8 @@ impl App {
             .ok();
         if let Some((places, images)) = placements {
             self.cv.set_clip(Rect::new(
-                pad,
-                pad,
+                ox,
+                oy,
                 self.cols as i32 * cw,
                 self.lines as i32 * ch,
             ));
@@ -1580,7 +1700,7 @@ impl App {
                     }
                 };
                 self.cv
-                    .image(pad + p.col as i32 * cw, pad + row as i32 * ch, &scaled, 255);
+                    .image(ox + p.col as i32 * cw, oy + row as i32 * ch, &scaled, 255);
             }
             self.cv.reset_clip();
             if self.scaled.len() > 64 {
@@ -1590,9 +1710,26 @@ impl App {
         // The cursor, when it is on screen.
         let show = mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;
         let crow = cursor.point.line.0 + offset;
+        // RETROMODE blinks the cursor by drawing its cell alone: what is
+        // under it is kept from this frame.
+        if let Some(r) = self.retro.as_mut() {
+            r.blink_due = false;
+            r.cursor = (show && crow >= 0 && crow < self.lines as i32).then(|| {
+                let col = cursor.point.column.0 as i32;
+                let under = cells.iter().find(|c| c.row == crow && c.col == col);
+                retro_view::CursorCell {
+                    rect: Rect::new(ox + col * cw, oy + crow * ch, cw, ch),
+                    c: under.map_or(' ', |c| c.c),
+                    fg: under.map_or(pal.fg, |c| c.fg),
+                    bg: under.map_or(pal.bg, |c| c.bg),
+                }
+            });
+        }
         if show && crow >= 0 && crow < self.lines as i32 && (self.blink_on || !self.focused) {
-            let (x, y) = (pad + cursor.point.column.0 as i32 * cw, pad + crow * ch);
+            let (x, y) = (ox + cursor.point.column.0 as i32 * cw, oy + crow * ch);
             let shape = match (cursor_style.shape, self.settings.cursor) {
+                // RETROMODE's cursor is a block, always.
+                _ if self.retro.is_some() => CursorShape::Block,
                 (CursorShape::Block, Cursor::Beam) if !mode.contains(TermMode::ALT_SCREEN) => {
                     CursorShape::Beam
                 }
@@ -1641,8 +1778,8 @@ impl App {
                         cols - 1
                     };
                     let r = Rect::new(
-                        pad + c0 as i32 * cw,
-                        pad + row * ch + ch - thick,
+                        ox + c0 as i32 * cw,
+                        oy + row * ch + ch - thick,
                         (c1 + 1 - c0) as i32 * cw,
                         thick,
                     );
@@ -1650,7 +1787,7 @@ impl App {
                 }
                 let row = a.line.0 + offset;
                 if (0..lines as i32).contains(&row) {
-                    let (x, y) = (pad + a.column.0 as i32 * cw, pad + row * ch);
+                    let (x, y) = (ox + a.column.0 as i32 * cw, oy + row * ch);
                     let n = label.chars().count() as i32;
                     self.cv.fill(Rect::new(x, y, n * cw, ch), pal.ansi[3]);
                     for (k, c) in label.chars().enumerate() {
@@ -1662,7 +1799,7 @@ impl App {
         }
         // The search bar over the last line.
         if let Some(s) = &self.search {
-            let y = pad + (lines as i32 - 1) * ch;
+            let y = oy + (lines as i32 - 1) * ch;
             self.cv.fill(Rect::new(0, y, w, ch + pad), pal.sel_bg);
             let count = match (s.current, s.matches.len()) {
                 _ if s.query.is_empty() => String::new(),
@@ -1674,10 +1811,10 @@ impl App {
             let n = text.chars().count() as i32;
             for (k, c) in text.chars().enumerate() {
                 self.fonts
-                    .draw(&mut self.cv, pad + k as i32 * cw, y, c, 0, pal.fg, 1);
+                    .draw(&mut self.cv, ox + k as i32 * cw, y, c, 0, pal.fg, 1);
             }
             self.cv
-                .fill(Rect::new(pad + n * cw, y, (cw / 8).max(2), ch), pal.cursor);
+                .fill(Rect::new(ox + n * cw, y, (cw / 8).max(2), ch), pal.cursor);
             let cn = count.chars().count() as i32;
             for (k, c) in count.chars().enumerate() {
                 let x = w - pad - (cn - k as i32) * cw;
@@ -1712,6 +1849,7 @@ impl App {
         if self.bell_until.is_some() {
             self.cv.tint(Rect::new(0, 0, w, h), pal.fg, 28);
         }
+        self.retro_crt();
     }
 }
 

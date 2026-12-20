@@ -1,0 +1,53 @@
+# RETROMODE profile "c64": a home computer of 1982 in spirit. Everything a
+# profile is lives in a file like this one, so another machine (a DOS PC, an
+# amber or green monitor, a 16-bit computer) is a new file, not new code. A
+# file of the same name in ~/.config/niruterm/retromode/ replaces this one.
+name = "c64"
+title = "RETROMODE C64"
+
+# The 16 colours, in the order the colour numbers of POKE use.
+palette = [
+  "#000000", "#ffffff", "#68372b", "#70a4b2",
+  "#6f3d86", "#588d43", "#352879", "#b8c76f",
+  "#6f4f25", "#433900", "#9a6759", "#444444",
+  "#6c6c6c", "#9ad284", "#6c5eb5", "#959595",
+]
+# Light blue on blue inside a light blue border.
+border = 14
+background = 6
+text = 14
+# The terminal's 16 colours (ls, git, compilers) drawn with palette colours:
+# black red green yellow blue magenta cyan white, then the bright ones.
+# Blue is white (a folder in ls stands out from the light blue text) and
+# red is light red, so both read on the blue screen.
+ansi = [0, 10, 13, 7, 1, 4, 3, 15, 12, 10, 13, 7, 1, 4, 3, 1]
+# Other colours (true colour, the 256 colours) take the nearest of the 16.
+quantize = true
+
+# The built-in 8x8 character set.
+font = "nirupix8"
+# The border is this part of the screen height on every side.
+border_size = 0.06
+# The scale is a whole number chosen so the screen has about this many rows.
+rows = [25, 30, 35]
+cursor_blink_ms = 330
+
+# The start screen. {ram}, {free}, {up}, {user} and {nirux} are filled in.
+boot = [
+  "",
+  "**** NIRUX RETROMODE C64 ****",
+  "",
+  "{ram} RAM SYSTEM  {free} FREE",
+  "",
+]
+ready = "READY."
+
+# Built-in commands this profile knows (case does not matter).
+commands = ["music", "load", "list", "run", "poke", "retro", "sys", "help", "exit"]
+poke_border = 53280
+poke_background = 53281
+poke_text = 646
+cold_start = 64738
+# LOAD "$",8 lists the folder as a disk directory.
+disk_id = "NX 2A"
+block_bytes = 254

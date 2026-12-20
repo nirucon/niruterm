@@ -12,6 +12,7 @@ mod nirulink_contract;
 mod open;
 mod palette;
 mod paste;
+mod retro;
 mod term;
 mod text;
 mod x;
@@ -27,6 +28,8 @@ const HELP: &str = "NIRUTERM: the NIRU terminal
   in a command; options NIRUTERM has no use for (-o, --single-instance) are
   ignored.
   niruterm icat [--width COLS] FILE...   show pictures in the terminal
+  niruterm retromode [PROFILE] [--toggle] [--list]
+                           the fullscreen retro terminal (RETROMODE, c64)
   niruterm --version
 
 Keys: Ctrl+Shift+C/V copy/paste · Shift+Insert paste the selection
@@ -59,11 +62,45 @@ fn main() {
         dir: None,
         scrollback: 10_000,
         icons: false,
+        env: Vec::new(),
     };
     let mut opts = app::Options::default();
     if args.peek().map(String::as_str) == Some("icat") {
         args.next();
         std::process::exit(icat::run(args.collect()));
+    }
+    // The built-ins of RETROMODE, run by its shell.
+    if args.peek().map(String::as_str) == Some("retro-cmd") {
+        args.next();
+        std::process::exit(retro::helper(args.collect()));
+    }
+    if args.peek().map(String::as_str) == Some("retromode") {
+        args.next();
+        let rest: Vec<String> = args.collect();
+        let settings = palette::settings();
+        spawn.scrollback = settings.scrollback;
+        spawn.program = settings.shell.clone();
+        match retro::start(&rest, &mut spawn) {
+            Ok(Some(start)) => {
+                spawn.shell_env = spawn.program.as_deref().and_then(shell_path);
+                opts.title = Some(start.profile.title.clone());
+                opts.class = Some("retromode".into());
+                let dir = start.dir.clone();
+                opts.retro = Some(start);
+                let r = app::App::new(spawn, opts, started).and_then(|mut a| a.run());
+                retro::finish(&dir);
+                if let Err(e) = r {
+                    eprintln!("niruterm: {e}");
+                    std::process::exit(1);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("niruterm: {e}");
+                std::process::exit(2);
+            }
+        }
+        return;
     }
     while let Some(a) = args.next() {
         match a.as_str() {

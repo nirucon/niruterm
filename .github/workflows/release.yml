@@ -27,6 +27,7 @@ jobs:
           test "$($B --version | awk '{print $2}')" = "${GITHUB_REF_NAME#v}"
           if ldd $B 2>&1 | grep -q '=>'; then echo "::error::niruterm is dynamically linked"; exit 1; fi
           sh tests/xvfb.sh $B
+          sh tests/retromode.sh $B
       - name: Collect assets
         run: |
           mkdir -p dist

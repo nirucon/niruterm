@@ -139,6 +139,8 @@ pub struct Spawn {
     /// The terminal font draws the Nirufont icons: `NIRUFONT_ICONS=1` (else 0)
     /// tells NIRUPROMPT and other programs inside that they can be used.
     pub icons: bool,
+    /// More environment for the program (RETROMODE's folder).
+    pub env: Vec<(String, String)>,
 }
 
 impl Session {
@@ -162,6 +164,9 @@ impl Session {
         env.insert("NIRUFONT_ICONS".to_string(), icons.to_string());
         if let Some(sh) = spawn.shell_env {
             env.insert("SHELL".to_string(), sh);
+        }
+        for (k, v) in spawn.env {
+            env.insert(k, v);
         }
         let shell = spawn.program.map(|p| Shell::new(p, spawn.args));
         let opts = Options {

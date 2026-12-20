@@ -21,3 +21,4 @@ jobs:
       - run: cargo test --locked -- --test-threads=1
       - run: cargo build --release --locked
       - run: sh tests/xvfb.sh target/release/niruterm
+      - run: sh tests/retromode.sh target/release/niruterm

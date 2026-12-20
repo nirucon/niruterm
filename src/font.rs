@@ -53,6 +53,17 @@ pub struct Fonts {
     pub cell_h: i32,
     pub ascent: i32,
     family: String,
+    /// RETROMODE's bitmap character set, its scale and the CRT glow; its
+    /// glyphs win over the font, which draws only what the set lacks.
+    bitmap: Option<Bitmap>,
+}
+
+/// A bitmap character set at a whole-number scale.
+struct Bitmap {
+    glyphs: &'static HashMap<char, crate::retro::glyphs::Glyph>,
+    scale: i32,
+    glow: bool,
+    cache: HashMap<char, Mask>,
 }
 
 /// Nirufont Mono first (its icons are in the font), the old fonts after it
@@ -143,6 +154,7 @@ impl Fonts {
             cell_h: 1,
             ascent: 0,
             family,
+            bitmap: None,
         };
         f.set_size(points * dpi, line_height);
         Ok(f)
@@ -158,6 +170,27 @@ impl Fonts {
             (s.ascent() + (h - (s.ascent() - s.descent() + s.line_gap())) / 2.0).round() as i32;
         self.cache.clear();
         self.glyphs.clear();
+    }
+
+    /// RETROMODE: cells of 8 x 8 pixels times `scale` from a bitmap set,
+    /// with the font sized to fit them for characters the set lacks.
+    pub fn set_bitmap(
+        &mut self,
+        glyphs: &'static HashMap<char, crate::retro::glyphs::Glyph>,
+        scale: i32,
+        glow: bool,
+    ) {
+        let scale = scale.max(1);
+        self.set_size(6.0 * scale as f32, 1.0);
+        self.cell_w = 8 * scale;
+        self.cell_h = 8 * scale;
+        self.ascent = 7 * scale;
+        self.bitmap = Some(Bitmap {
+            glyphs,
+            scale,
+            glow,
+            cache: HashMap::new(),
+        });
     }
 
     /// Turns programming ligatures on or off.
@@ -278,6 +311,20 @@ impl Fonts {
     ) {
         if c == ' ' || c == '\0' {
             return;
+        }
+        if let Some(b) = self.bitmap.as_mut() {
+            if let Some(g) = b.glyphs.get(&c) {
+                let (scale, glow, ascent) = (b.scale, b.glow, self.ascent);
+                let m = b.cache.entry(c).or_insert_with(|| Mask {
+                    w: 8 * scale,
+                    h: 8 * scale,
+                    x: 0,
+                    y: -ascent,
+                    coverage: crate::retro::glyphs::coverage(g, scale, glow),
+                });
+                cv.mask(x, y, m.w, m.h, &m.coverage, color);
+                return;
+            }
         }
         if draw_special(cv, x, y, self.cell_w * cells, self.cell_h, c, color) {
             return;

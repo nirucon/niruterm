@@ -416,6 +416,45 @@ impl X {
         self.c.get_input_focus()?.reply()?;
         Ok(())
     }
+
+    /// Copy one rectangle of the canvas to the window (RETROMODE's cursor
+    /// blink); the whole canvas when there is no shared memory.
+    pub fn present_rect(&mut self, cv: &Canvas, r: crate::canvas::Rect) -> Res<()> {
+        let r = r.intersect(&crate::canvas::Rect::new(0, 0, cv.w, cv.h));
+        if r.w <= 0 || r.h <= 0 {
+            return Ok(());
+        }
+        let bytes = cv.as_bytes();
+        if self.shm.is_none() || !self.ensure_shm(bytes.len()) {
+            return self.present(cv);
+        }
+        let s = self.shm.as_ref().unwrap();
+        let row = cv.w as usize * 4;
+        for y in r.y as usize..(r.y + r.h) as usize {
+            let at = y * row + r.x as usize * 4;
+            let n = r.w as usize * 4;
+            unsafe { std::ptr::copy_nonoverlapping(bytes[at..at + n].as_ptr(), s.addr.add(at), n) };
+        }
+        self.c.shm_put_image(
+            self.win,
+            self.gc,
+            cv.w as u16,
+            cv.h as u16,
+            r.x as u16,
+            r.y as u16,
+            r.w as u16,
+            r.h as u16,
+            r.x as i16,
+            r.y as i16,
+            self.depth,
+            ImageFormat::Z_PIXMAP.into(),
+            false,
+            s.seg,
+            0,
+        )?;
+        self.c.get_input_focus()?.reply()?;
+        Ok(())
+    }
 }
 
 impl X {
@@ -695,6 +734,44 @@ impl X {
             x11rb::CURRENT_TIME,
         );
         let _ = self.c.flush();
+    }
+
+    /// RETROMODE: the window asks to be full screen from the start (the
+    /// state is set before it is mapped, as EWMH allows) and takes the size
+    /// of the screen until the window manager places it.
+    pub fn start_fullscreen(&self) -> Res<(i32, i32)> {
+        self.c.change_property32(
+            PropMode::REPLACE,
+            self.win,
+            self.atoms.net_wm_state,
+            AtomEnum::ATOM,
+            &[self.atoms.fullscreen],
+        )?;
+        let g = self.c.get_geometry(self.root)?.reply()?;
+        self.c.configure_window(
+            self.win,
+            &ConfigureWindowAux::new()
+                .width(g.width as u32)
+                .height(g.height as u32),
+        )?;
+        Ok((g.width as i32, g.height as i32))
+    }
+
+    /// The window a root property names, if it holds one that exists
+    /// (`_NIRU_LOCK_READY`: the lock screen is up).
+    pub fn root_window_prop(&self, atom: Atom) -> Option<Window> {
+        let r = self
+            .c
+            .get_property(false, self.root, atom, AtomEnum::ANY, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        let w = r.value32()?.next()?;
+        (w != 0 && self.c.get_window_attributes(w).ok()?.reply().is_ok()).then_some(w)
+    }
+
+    pub fn atom(&self, name: &str) -> Atom {
+        atom(&self.c, name).unwrap_or(0)
     }
 
     /// Ask the window manager to toggle full screen (EWMH).

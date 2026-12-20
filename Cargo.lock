@@ -312,7 +312,7 @@ source = "git+https://github.com/nirucon/nirufont?tag=v0.1.0#5a1d22797073af51c67
 
 [[package]]
 name = "niruterm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "alacritty_terminal",

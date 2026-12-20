@@ -210,6 +210,7 @@ mod tests {
             dir: None,
             scrollback: 100,
             icons: false,
+            env: Vec::new(),
         }
     }
 
