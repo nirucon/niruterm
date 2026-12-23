@@ -227,8 +227,15 @@ pub fn sensors(root: &Path) -> (Option<f32>, Option<u32>) {
     };
     let mut devs: Vec<(u8, PathBuf)> = Vec::new();
     for e in list.flatten() {
-        let d = e.path();
-        let name = read_trim(d.join("name")).unwrap_or_default();
+        // Older drivers (applesmc on a Mac mini) keep the name and the
+        // readings in device/ instead of the hwmon folder itself.
+        let (name, d) = match read_trim(e.path().join("name")) {
+            Some(n) => (n, e.path()),
+            None => {
+                let dev = e.path().join("device");
+                (read_trim(dev.join("name")).unwrap_or_default(), dev)
+            }
+        };
         let rank = match name.as_str() {
             "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" | "soc_thermal" => 0,
             "applesmc" | "thinkpad" | "dell_smm" | "asus" | "hp" => 1,
@@ -975,6 +982,13 @@ mod tests {
         std::fs::write(smc.join("name"), "applesmc\n").unwrap();
         std::fs::write(smc.join("fan1_input"), "1799\n").unwrap();
         assert_eq!(sensors(&d), (Some(52.0), Some(1799)));
+        // applesmc of a Mac mini: everything under device/.
+        std::fs::remove_dir_all(&smc).unwrap();
+        let dev = smc.join("device");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("name"), "applesmc\n").unwrap();
+        std::fs::write(dev.join("fan1_input"), "1801\n").unwrap();
+        assert_eq!(sensors(&d), (Some(52.0), Some(1801)));
     }
 
     #[test]

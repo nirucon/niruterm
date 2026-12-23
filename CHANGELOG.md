@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 (2026-12-23)
+
+### Fixed
+
+- NIRUGREET shows the fan of a Mac mini (applesmc keeps its readings in the
+  hwmon device folder).
+
 ## 0.7.0 (2026-12-23)
 
 - **NIRUGREET,** the NIRUX login banner and terminal greeting: a new program,
