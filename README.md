@@ -131,6 +131,7 @@ editor = "nvim"                     # for path:line hints; else $VISUAL, $EDITOR
 paste_protection = true             # ask before a paste that runs at once or uses sudo
 ligatures = false                   # programming ligatures (->, !=, =>) from the font
 remember_folder = true              # the scratchpad opens in its last folder
+greeting = "compact"                # compact, full or off: NIRUGREET in a new window
 
 [colors]                            # on top of the NIRUX theme
 background = "#101010"
@@ -203,6 +204,68 @@ built-ins it knows. A file of the same name in
 profile (`niruterm retromode NAME`). The POKE colours and the profile used
 last are kept in `~/.local/state/niruterm/retromode.toml`.
 
+## NIRUGREET: the login banner and the terminal greeting
+
+`nirugreet` comes with NIRUTERM. It greets a console or SSH login with a
+banner about the machine, and NIRUTERM draws its compact form into every
+new window itself (before the shell prints anything, so it works with
+every shell and costs no start time).
+
+```text
+nirugreet [--full|--compact] [--style retro|runes|text]   show it now
+nirugreet preview            every style, full and compact
+nirugreet auto [--login]     the shell hook (prints only when it should)
+nirugreet refresh            (root, a timer) note failed services for it
+nirugreet info               what it knows, as key=value lines
+```
+
+- **Three looks.** RETRO (the default): the machine name in a chunky pixel
+  font drawn with half blocks, an 8-bit header (`**** NIRUX OTHALA ****`
+  and `31 GIB RAM SYSTEM  12 CORES  585G FREE`), thin raster bars and
+  READY. at the end, in the theme's colours or, with `retro_colors =
+  "classic"`, light blue on blue. RUNES: a shadowed block name with the name
+  in Elder Futhark under it. TEXT: plain block letters.
+- **Two sizes.** FULL: the name, then the system, uptime and load, heat (and
+  a fan), memory, disks (`/` and other local disks such as `/srv` or a
+  separate `/home`), LAN and Tailscale address, battery (charge and health),
+  the NIRUX version, then "all well" or the warnings. COMPACT: two lines,
+  the name, tagline and version, then the short facts and the warnings.
+- **Warnings:** failed services (systemd, or runit's on Void, noted by the
+  timer), a reboot that is due, a disk nearly full, a worn battery, a newer
+  NIRUX, and any line in `/run/nirux/health` (`warn:` or `bad:` in front
+  picks the colour).
+- **Fast and safe:** everything is read from /proc and /sys, nothing from
+  the network, in about a millisecond. A terminal narrower than 70 columns
+  gets the compact form, the Linux console pure ASCII, and `NO_COLOR` no
+  colour.
+- **Never in the way:** the shell hook prints nothing without a terminal, so
+  `ssh host command`, scp, sftp, rsync and git over SSH see nothing; not in
+  tmux or screen, and not again in a sub-shell (`NIRUGREET_SHOWN`).
+- **When:** the login banner at a login on the console or over SSH
+  (OpenSSH and Tailscale SSH); the compact greeting in a new NIRUTERM
+  window, and in a new kitty window through the shell. Never in the
+  scratchpad or a dropdown, a window started to run a command, or tmux.
+
+The settings of the machine are in `/etc/nirux/greet.toml`; they are never
+synced between machines:
+
+```toml
+style = "retro"          # retro, runes or text
+retro_colors = "theme"   # theme or classic
+type = "auto"            # auto, workstation, laptop or server
+tagline = ""             # empty: the machine type
+login_banner = true
+warnings = true
+```
+
+The type is found by itself: a laptop has a battery or says so in its
+firmware, a server has no display manager, anything else is a workstation.
+`greeting` in `~/.config/niruterm/config.toml` is the user's choice for
+terminal windows. NIRUX installs the hooks (`/etc/profile.d`, fish's
+`conf.d`, zsh's `zlogin`) and the timer; on a machine without NIRUX,
+`sudo tools/greet-install.sh PATH/TO/nirugreet [--type server] [--tagline
+TEXT]` does the same (`--remove` takes it away).
+
 ## NIRUPROMPT: prompt, aliases and history
 
 `niruprompt` comes with NIRUTERM and works in any terminal, for bash and fish:
@@ -250,6 +313,8 @@ niruprompt alias list|add NAME COMMAND|rm NAME
 ```sh
 cargo build --release
 sh tests/xvfb.sh target/release/niruterm   # end-to-end test in a private Xvfb
+sh tests/greet.sh target/release/niruterm  # the greeting in a private Xvfb (DIR: screenshots)
+sh tests/shells.sh target/release/nirugreet  # bash, zsh and fish over SSH (docker)
 ```
 
 Needs Rust 1.82 or later. At run time: an X server and fontconfig

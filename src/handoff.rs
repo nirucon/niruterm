@@ -211,6 +211,7 @@ mod tests {
             scrollback: 100,
             icons: false,
             env: Vec::new(),
+            greeting: None,
         }
     }
 

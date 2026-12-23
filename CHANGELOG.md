@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.0 (2026-12-23)
+
+- **NIRUGREET,** the NIRUX login banner and terminal greeting: a new program,
+  `nirugreet`, in the release. A login on the console or over SSH gets a
+  banner about the machine (system, uptime and load, heat and fan, memory,
+  disks, LAN and Tailscale address, battery, the NIRUX version) and either
+  "all well" or the warnings: failed services, a reboot that is due, a disk
+  nearly full, a worn battery, a newer NIRUX, lines in /run/nirux/health.
+  Three looks for the name, set per machine in /etc/nirux/greet.toml: RETRO
+  (the default, a chunky pixel font with an 8-bit header, raster bars and
+  READY.; theme or classic colours), RUNES (a shadowed block name and the
+  name in Elder Futhark) and TEXT. A compact form has two lines. Everything
+  is read locally in about a millisecond; a narrow terminal gets the compact
+  form, the Linux console ASCII, NO_COLOR no colour. Nothing is printed
+  without a terminal (scp, sftp, rsync, git and commands over SSH stay
+  clean), in tmux or twice.
+- **A new window greets you:** NIRUTERM draws the compact greeting into the
+  window before the shell starts (`greeting = "compact"`, `"full"` or
+  `"off"` in config.toml). Not in the scratchpad, a window that runs a
+  command or a handoff. The shells inside see `NIRUGREET_SHOWN=1`.
+- RETROMODE's start screen names the machine and its state
+  (`OTHALA WORKSTATION  ALL WELL`, `{machine}` in a profile).
+- NIRUPROMPT's bash code shows the greeting in a new kitty window.
+- `tools/greet-install.sh` sets it up on a machine without NIRUX.
+
 ## 0.6.0 (2026-12-20)
 
 - **RETROMODE.** `niruterm retromode [PROFILE]` turns NIRUTERM into a home

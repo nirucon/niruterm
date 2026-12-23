@@ -1,0 +1,9 @@
+# NIRUGREET settings of this machine (the login banner and the terminal
+# greeting). Never synced between machines. Every setting is optional.
+#
+# style        = "retro"   # retro, runes or text
+# retro_colors = "theme"   # theme or classic (light blue on blue)
+# type         = "auto"    # auto, workstation, laptop or server
+# tagline      = ""        # empty: the machine type
+# login_banner = true      # the banner at a console or SSH login
+# warnings     = true      # failed services, reboot, disks, battery

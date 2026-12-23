@@ -28,11 +28,15 @@ jobs:
           if ldd $B 2>&1 | grep -q '=>'; then echo "::error::niruterm is dynamically linked"; exit 1; fi
           sh tests/xvfb.sh $B
           sh tests/retromode.sh $B
+          sh tests/greet.sh $B
+          G=target/x86_64-unknown-linux-musl/release/nirugreet
+          test "$($G --version | awk '{print $2}')" = "${GITHUB_REF_NAME#v}"
+          if ldd $G 2>&1 | grep -q '=>'; then echo "::error::nirugreet is dynamically linked"; exit 1; fi
       - name: Collect assets
         run: |
           mkdir -p dist
-          cp target/x86_64-unknown-linux-musl/release/niruterm target/x86_64-unknown-linux-musl/release/niruprompt assets/niruterm.desktop assets/niruterm.svg dist/
-          cd dist && sha256sum niruterm niruprompt niruterm.desktop niruterm.svg > SHA256SUMS && cat SHA256SUMS
+          cp target/x86_64-unknown-linux-musl/release/niruterm target/x86_64-unknown-linux-musl/release/niruprompt target/x86_64-unknown-linux-musl/release/nirugreet assets/niruterm.desktop assets/niruterm.svg dist/
+          cd dist && sha256sum niruterm niruprompt nirugreet niruterm.desktop niruterm.svg > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -40,6 +44,7 @@ jobs:
           files: |
             dist/niruterm
             dist/niruprompt
+            dist/nirugreet
             dist/niruterm.desktop
             dist/niruterm.svg
             dist/SHA256SUMS

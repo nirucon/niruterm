@@ -4,6 +4,7 @@ mod canvas;
 mod folder;
 mod font;
 mod graphics;
+mod greet;
 mod handoff;
 mod icat;
 mod image;
@@ -63,6 +64,7 @@ fn main() {
         scrollback: 10_000,
         icons: false,
         env: Vec::new(),
+        greeting: None,
     };
     let mut opts = app::Options::default();
     if args.peek().map(String::as_str) == Some("icat") {
@@ -153,6 +155,15 @@ fn main() {
     }
     let settings = palette::settings();
     spawn.scrollback = settings.scrollback;
+    // The greeting (NIRUGREET) in a new window of the shell: not when it
+    // runs a command, not in the scratchpad or a dropdown, not for a handoff.
+    if spawn.program.is_none() && handoff_in.is_none() && !special_class(opts.class.as_deref()) {
+        opts.greeting = match greet::user_greeting() {
+            greet::Greeting::Compact => Some(greet::Size::Compact),
+            greet::Greeting::Full => Some(greet::Size::Full),
+            greet::Greeting::Off => None,
+        };
+    }
     if let Some(r) = &handoff_in {
         let said = handoff::apply(r, &mut spawn);
         if !said.is_empty() {
@@ -180,6 +191,14 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// The scratchpad and dropdown terminals have no greeting.
+fn special_class(class: Option<&str>) -> bool {
+    class.is_some_and(|c| {
+        let c = c.to_ascii_lowercase();
+        c.contains("scratch") || c.contains("dropdown") || c.contains("quake")
+    })
 }
 
 /// The full path of a shell given by name or path.

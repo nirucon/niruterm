@@ -248,6 +248,9 @@ pub struct Figures {
     pub up: String,
     pub user: String,
     pub nirux: String,
+    /// The machine as NIRUGREET's RETRO greeting names it, and its state:
+    /// `OTHALA WORKSTATION  ALL WELL`.
+    pub machine: String,
 }
 
 impl Figures {
@@ -261,6 +264,7 @@ impl Figures {
             .unwrap_or_default()
             .to_uppercase();
         f.nirux = std::env::var("NIRUX_VERSION").unwrap_or_default();
+        f.machine = machine_line();
         f
     }
 
@@ -305,6 +309,41 @@ impl Figures {
     }
 }
 
+/// RETROMODE always greets the RETRO way: the machine's name and tagline
+/// (its type unless the owner set one) and whether all is well, in
+/// capitals for the 8-bit font.
+fn machine_line() -> String {
+    use crate::greet::info;
+    let machine = crate::greet::load_machine(&crate::greet::machine_file());
+    let mut i = info::gather();
+    let kind = machine.kind.unwrap_or_else(info::detect_kind);
+    i.kind = Some(kind);
+    let tag = if machine.tagline.is_empty() {
+        kind.name().to_string()
+    } else {
+        machine.tagline.clone()
+    };
+    let mut line = format!("{} {}", i.host, tag);
+    if machine.warnings {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let w = info::warnings(&i, now);
+        match w.len() {
+            0 => line.push_str("  ALL WELL"),
+            1 => line.push_str(&format!("  {}", w[0].text)),
+            n => line.push_str(&format!("  {n} WARNINGS")),
+        }
+    }
+    line.to_uppercase()
+        .chars()
+        .take(40)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 /// The start screen, centred on `cols` columns.
 pub fn boot(p: &Profile, f: &Figures, cols: usize) -> Out {
     let lines = p
@@ -316,7 +355,8 @@ pub fn boot(p: &Profile, f: &Figures, cols: usize) -> Out {
                 .replace("{free}", &f.free)
                 .replace("{up}", &f.up)
                 .replace("{user}", &f.user)
-                .replace("{nirux}", &f.nirux);
+                .replace("{nirux}", &f.nirux)
+                .replace("{machine}", &f.machine);
             let n = text.chars().count();
             if text.is_empty() || n >= cols {
                 text
@@ -735,7 +775,7 @@ mod tests {
         assert!(out.lines[3]
             .trim_start()
             .starts_with("16G RAM SYSTEM  12345 MB FREE"));
-        assert_eq!(out.lines.len(), 5);
+        assert_eq!(out.lines.len(), 7);
         // Too narrow to centre: the text as it is.
         assert_eq!(boot(&p, &f, 10).lines[1], "**** NIRUX RETROMODE C64 ****");
     }

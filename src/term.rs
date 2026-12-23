@@ -141,6 +141,8 @@ pub struct Spawn {
     pub icons: bool,
     /// More environment for the program (RETROMODE's folder).
     pub env: Vec<(String, String)>,
+    /// Output drawn before the program's own (the NIRUGREET greeting).
+    pub greeting: Option<Vec<u8>>,
 }
 
 impl Session {
@@ -162,6 +164,9 @@ impl Session {
         // Always set, so a value inherited from another terminal is replaced.
         let icons = if spawn.icons { "1" } else { "0" };
         env.insert("NIRUFONT_ICONS".to_string(), icons.to_string());
+        // The shells inside show no greeting of their own (NIRUTERM draws
+        // it), and sub-shells never.
+        env.insert("NIRUGREET_SHOWN".to_string(), "1".to_string());
         if let Some(sh) = spawn.shell_env {
             env.insert("SHELL".to_string(), sh);
         }
@@ -229,7 +234,8 @@ impl Session {
             listener,
             size: size_shared,
         };
-        std::thread::spawn(move || reader(read_file, shared, history));
+        let greeting = spawn.greeting;
+        std::thread::spawn(move || reader(read_file, shared, history, greeting));
         Ok(session)
     }
 
@@ -360,7 +366,7 @@ fn hostname() -> String {
         .unwrap_or_default()
 }
 
-fn reader(mut file: std::fs::File, shared: Shared, history: usize) {
+fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Option<Vec<u8>>) {
     let Shared {
         term,
         graphics,
@@ -371,6 +377,12 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize) {
     } = shared;
     let host = hostname();
     let mut parser: Processor = Processor::new();
+    if let Some(g) = greeting {
+        let mut t = term.lock();
+        parser.advance(&mut *t, &g);
+        drop(t);
+        poke(listener.wake);
+    }
     let mut scanner = Scanner::default();
     let mut buf = vec![0u8; 1 << 16];
     loop {

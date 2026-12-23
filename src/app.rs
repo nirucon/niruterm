@@ -49,6 +49,8 @@ pub struct Options {
     pub hold: bool,
     /// RETROMODE: the profile and its folder (`niruterm retromode`).
     pub retro: Option<crate::retro::Start>,
+    /// Draw the NIRUGREET greeting before the shell's first output.
+    pub greeting: Option<crate::greet::Size>,
 }
 
 /// A scaled picture and the picture it was scaled from.
@@ -197,6 +199,11 @@ impl App {
             cell_height: fonts.cell_h as u16,
         };
         spawn.icons = fonts.has_icons();
+        if retro.is_none() {
+            if let Some(size) = opts.greeting {
+                spawn.greeting = Some(greeting_text(size, cols));
+            }
+        }
         let session = Session::start(spawn, size, tx, wake, shared_pal.clone())?;
         let handoff = crate::handoff::serve(session.probe());
         x.text_cursor();
@@ -2250,6 +2257,30 @@ fn shell_quote(s: &str) -> String {
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
     }
+}
+
+/// The NIRUGREET greeting as terminal output: drawn into the grid before
+/// the shell starts printing, so it works with every shell and costs the
+/// shell nothing. The machine's style (RETRO by default) and the colours
+/// of the theme, which are this terminal's own.
+fn greeting_text(size: crate::greet::Size, cols: usize) -> Vec<u8> {
+    let machine = crate::greet::load_machine(&crate::greet::machine_file());
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let caps = crate::greet::Caps {
+        cols,
+        unicode: true,
+        color: if no_color {
+            crate::greet::ColorMode::None
+        } else {
+            crate::greet::ColorMode::Truecolor
+        },
+    };
+    let mut out = String::new();
+    for l in crate::greet::greet(&machine, machine.style, size, caps) {
+        out.push_str(&l);
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
 }
 
 #[cfg(test)]

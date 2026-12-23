@@ -32,12 +32,15 @@ border_size = 0.06
 rows = [25, 30, 35]
 cursor_blink_ms = 330
 
-# The start screen. {ram}, {free}, {up}, {user} and {nirux} are filled in.
+# The start screen. {ram}, {free}, {up}, {user}, {nirux} and {machine} (the
+# machine's name, tagline and state, as NIRUGREET's RETRO greeting) are filled in.
 boot = [
   "",
   "**** NIRUX RETROMODE C64 ****",
   "",
   "{ram} RAM SYSTEM  {free} FREE",
+  "",
+  "{machine}",
   "",
 ]
 ready = "READY."
