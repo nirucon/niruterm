@@ -267,6 +267,9 @@ pub struct Store {
     /// Images without a transparent pixel (drawn by copying, never blended;
     /// an enlarged one straight onto the window).
     pub opaque: std::collections::HashSet<u32>,
+    /// The pixel buffer of a picture just replaced under its id, for the
+    /// next one to be decoded into (an animation's frames).
+    pub spare: Option<Vec<u8>>,
     /// Chunks of an image still arriving (m=1).
     pending: Option<(Command, Vec<u8>)>,
     next_id: u32,
@@ -319,7 +322,7 @@ impl Store {
     pub fn command(&mut self, raw: &[u8], cell: (u32, u32)) -> Action {
         match self.gather(raw) {
             Some(cmd) => {
-                let pic = prepare(&cmd);
+                let pic = prepare(&cmd, self.spare.take());
                 self.apply(cmd, pic, cell)
             }
             None => Action::None,
@@ -430,7 +433,13 @@ impl Store {
                 }
                 let img = std::sync::Arc::new(img);
                 let (cols, rows, fit) = size_in_cells(&cmd, &img, cell);
-                self.images.insert(id, img);
+                if let Some(old) = self.images.insert(id, img) {
+                    // Nobody draws the old one any more: its memory is the
+                    // next frame's.
+                    if let Ok(old) = std::sync::Arc::try_unwrap(old) {
+                        self.spare = Some(old.data);
+                    }
+                }
                 // Keep memory bounded: at most 64 images.
                 if self.images.len() > 64 {
                     let keep: std::collections::HashSet<u32> =
@@ -498,9 +507,12 @@ fn size_in_cells(cmd: &Command, img: &Image, cell: (u32, u32)) -> (usize, usize,
 /// The picture a whole command carries, decoded (reading its file, PNG
 /// decoding): the slow part, done without holding any lock. None for a
 /// command without a picture (placing, deleting).
-pub fn prepare(cmd: &Command) -> Option<Decoded> {
+///
+/// `spare` is the buffer of a picture this one may replace (see
+/// `Store::spare`), reused so that an animation allocates nothing per frame.
+pub fn prepare(cmd: &Command, spare: Option<Vec<u8>>) -> Option<Decoded> {
     match cmd.get('a').unwrap_or("t") {
-        "t" | "T" | "q" => Some(decode_full(cmd)),
+        "t" | "T" | "q" => Some(decode_into(cmd, spare.unwrap_or_default())),
         _ => None,
     }
 }
@@ -509,7 +521,11 @@ pub fn prepare(cmd: &Command) -> Option<Decoded> {
 pub type Decoded = Result<(Image, bool), String>;
 
 fn decode_full(cmd: &Command) -> Decoded {
-    let img = decode(cmd)?;
+    decode_into(cmd, Vec::new())
+}
+
+fn decode_into(cmd: &Command, out: Vec<u8>) -> Decoded {
+    let img = decode(cmd, out)?;
     // Raw RGB has no alpha; the others are looked at once, here.
     let opaque = cmd.num('f') == 24 || img.data.chunks_exact(4).all(|p| p[3] == 255);
     Ok((img, opaque))
@@ -517,37 +533,61 @@ fn decode_full(cmd: &Command) -> Decoded {
 
 /// The picture data of a command: PNG (f=100) or raw RGB/RGBA (f=24/32),
 /// sent directly (t=d) or as a file (t=f, t=t).
-fn decode(cmd: &Command) -> Result<Image, String> {
+fn decode(cmd: &Command, out: Vec<u8>) -> Result<Image, String> {
     let medium = cmd.get('t').unwrap_or("d");
-    let mut data = base64(&cmd.payload);
-    if medium == "f" || medium == "t" {
-        let path = String::from_utf8_lossy(&data).to_string();
-        let p = std::path::Path::new(&path);
-        if !p.is_absolute() {
-            return Err("EINVAL:relative path".into());
-        }
-        data = std::fs::read(p).map_err(|e| format!("EBADF:{e}"))?;
-        if medium == "t" && (path.starts_with("/tmp/") || path.contains("tty-graphics-protocol")) {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+    let data = base64(&cmd.payload);
     if cmd.get('o') == Some("z") {
         return Err("EINVAL:compressed data is not supported".into());
     }
+    if medium != "f" && medium != "t" {
+        return decode_data(cmd, &data, out);
+    }
+    let path = String::from_utf8_lossy(&data).to_string();
+    let p = std::path::Path::new(&path);
+    if !p.is_absolute() {
+        return Err("EINVAL:relative path".into());
+    }
+    thread_local! {
+        /// The file of the last picture: kept, so that reading the next
+        /// frame of an animation allocates nothing.
+        static FILE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    FILE.with(|buf| {
+        use std::io::Read;
+        let mut buf = buf.borrow_mut();
+        buf.clear();
+        std::fs::File::open(p)
+            .and_then(|mut f| f.read_to_end(&mut buf))
+            .map_err(|e| format!("EBADF:{e}"))?;
+        if medium == "t" && (path.starts_with("/tmp/") || path.contains("tty-graphics-protocol")) {
+            let _ = std::fs::remove_file(p);
+        }
+        let img = decode_data(cmd, &buf, out);
+        // A large file once (a photo) is not kept for ever.
+        if buf.capacity() > 64 << 20 {
+            *buf = Vec::new();
+        }
+        img
+    })
+}
+
+/// The picture in `data` (PNG or raw pixels), raw pixels written into `out`.
+fn decode_data(cmd: &Command, data: &[u8], mut out: Vec<u8>) -> Result<Image, String> {
     match cmd.num('f') {
-        100 => crate::image::decode_png(&data).ok_or_else(|| "EBADPNG:cannot decode".to_string()),
+        100 => crate::image::decode_png(data).ok_or_else(|| "EBADPNG:cannot decode".to_string()),
         24 | 32 | 0 => {
             let bpp = if cmd.num('f') == 24 { 3 } else { 4 };
             let (w, h) = (cmd.num('s') as usize, cmd.num('v') as usize);
             if w == 0 || h == 0 || data.len() < w * h * bpp {
                 return Err("EINVAL:size does not match the data".into());
             }
-            let mut out = Vec::with_capacity(w * h * 4);
+            out.clear();
             if bpp == 3 {
                 // Opaque: nothing to premultiply (a visualiser sends one of
                 // these every frame).
-                for px in data.chunks_exact(3).take(w * h) {
-                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                out.resize(w * h * 4, 255);
+                for (d, px) in out.chunks_exact_mut(4).zip(data.chunks_exact(3)) {
+                    d[..3].copy_from_slice(px);
                 }
                 return Ok(Image {
                     w: w as i32,
@@ -555,6 +595,7 @@ fn decode(cmd: &Command) -> Result<Image, String> {
                     data: out,
                 });
             }
+            out.reserve(w * h * 4);
             for px in data.chunks(bpp).take(w * h) {
                 let a = if bpp == 4 { px[3] } else { 255 } as u32;
                 let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
@@ -766,5 +807,21 @@ mod tests {
         assert_eq!(st.placements[0].id, 2);
         st.command(b"a=d,d=i,i=7", (10, 20));
         assert!(st.placements.is_empty());
+    }
+
+    #[test]
+    fn a_replaced_frame_lends_its_memory_to_the_next() {
+        let mut st = Store::default();
+        let frame = |n: u8| format!("a=t,f=24,s=2,v=2,i=7,q=2;{}", base64_encode(&[n; 12]));
+        st.command(frame(1).as_bytes(), (10, 20));
+        assert!(st.spare.is_none());
+        let first = st.images[&7].data.as_ptr();
+        st.command(frame(2).as_bytes(), (10, 20));
+        // The first frame's buffer is now spare, and the next frame uses it.
+        assert_eq!(st.spare.as_ref().map(|v| v.as_ptr()), Some(first));
+        st.command(frame(3).as_bytes(), (10, 20));
+        assert_eq!(st.images[&7].data.as_ptr(), first);
+        assert_eq!(st.images[&7].data, [3, 3, 3, 255].repeat(4));
+        assert!(st.opaque.contains(&7));
     }
 }

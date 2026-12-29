@@ -437,9 +437,12 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Opt
         let mut ready = Vec::new();
         for item in &order {
             if let Item::Command(k) = item {
-                let cmd = graphics.lock().ok().and_then(|mut g| g.gather(&pieces[*k]));
+                let (cmd, spare) = match graphics.lock() {
+                    Ok(mut g) => (g.gather(&pieces[*k]), g.spare.take()),
+                    Err(_) => (None, None),
+                };
                 ready.push(cmd.map(|c| {
-                    let pic = prepare(&c);
+                    let pic = prepare(&c, spare);
                     (c, pic)
                 }));
             }

@@ -23,7 +23,8 @@
   copied without blending, and raw RGB frames are not premultiplied. Scaled
   copies are kept only for pictures on screen.
 - Pictures are read and decoded before the terminal is locked, so a large
-  one no longer holds up drawing.
+  one no longer holds up drawing. The frames of an animation reuse the
+  memory of the frame they replace.
 - NIRUAUVI at 60 frames a second in a 3440x1440 window: every frame is
   drawn, in about 4 ms plus 4 ms to put it on screen (measured on urdr).
 - `NIRUTERM_TIMING=1` also prints, every five seconds while drawing, the
