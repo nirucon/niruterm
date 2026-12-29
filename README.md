@@ -27,7 +27,13 @@ Measured on the same machine in the same X server (Debian 13).
 
 - **Pictures** through the kitty graphics protocol, the one `icat`, yazi,
   ranger, timg and chafa use: `niruterm icat photo.jpg` (PNG, JPEG, WebP, GIF,
-  SVG, the first page of a PDF, a frame of a video).
+  SVG, the first page of a PDF, a frame of a video). Sizes follow kitty: a
+  picture given both columns and rows (`c=`, `r=`) is stretched to exactly
+  that box, one of them keeps the aspect (scaled up or down), neither shows
+  it at its own size. Enlarging is bilinear, shrinking a box filter, and a
+  program that replaces a picture every frame under the same placement id
+  (NIRUAUVI's visualiser) is drawn straight onto the window at 60 frames a
+  second.
 - **Exact box drawing:** lines, blocks, shades and powerline arrows are drawn
   as pixels, so frames join without gaps at every size.
 - **Text:** bold, italic, every underline style (curly too), strike, dim,

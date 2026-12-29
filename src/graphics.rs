@@ -7,6 +7,7 @@
 //! shell reports (OSC 7); every other escape sequence goes to the terminal
 //! parser unchanged.
 use crate::canvas::Image;
+use crate::image::Fit;
 use std::collections::HashMap;
 
 /// Splits a byte stream into terminal text, graphics commands and prompt
@@ -253,6 +254,10 @@ pub struct Placement {
     pub col: usize,
     pub cols: usize,
     pub rows: usize,
+    /// The program's placement id (`p=`), 0 when it gave none.
+    pub id: u32,
+    /// How the picture fills its `cols` x `rows` box.
+    pub fit: Fit,
 }
 
 #[derive(Default)]
@@ -273,14 +278,38 @@ pub enum Action {
     /// whether the cursor moves past the picture afterwards.
     Place {
         image: u32,
+        /// The placement id (`p=`), 0 for none.
+        placement: u32,
         cols: usize,
         rows: usize,
+        fit: Fit,
         move_cursor: bool,
         reply: Option<String>,
     },
 }
 
 impl Store {
+    /// Add a placement. As in kitty, a placement with the id (`p=`) of one
+    /// the image already has replaces it: an animation that sends a new
+    /// frame under the same image and placement every time keeps exactly one
+    /// placement. The same picture placed again at the same cell with the
+    /// same size replaces the old one too (it would only be drawn twice).
+    pub fn place(&mut self, p: Placement) {
+        self.placements.retain(|q| {
+            q.image != p.image
+                || if p.id != 0 {
+                    q.id != p.id
+                } else {
+                    (q.abs_line, q.col, q.cols, q.rows, q.fit)
+                        != (p.abs_line, p.col, p.cols, p.rows, p.fit)
+                }
+        });
+        // Placements far above the history are dropped.
+        let oldest = p.abs_line - 20_000;
+        self.placements.retain(|q| q.abs_line > oldest);
+        self.placements.push(p);
+    }
+
     /// Handle one command. `cell` is the cell size in pixels.
     pub fn command(&mut self, raw: &[u8], cell: (u32, u32)) -> Action {
         let mut cmd = Command::parse(raw);
@@ -335,7 +364,10 @@ impl Store {
                 match cmd.get('d').unwrap_or("a") {
                     "i" | "I" => {
                         let target = cmd.num('i');
-                        self.placements.retain(|p| p.image != target);
+                        // With p= only that placement goes.
+                        let only = cmd.num('p');
+                        self.placements
+                            .retain(|p| p.image != target || (only != 0 && p.id != only));
                         if cmd.get('d') == Some("I") {
                             self.images.remove(&target);
                         }
@@ -352,11 +384,13 @@ impl Store {
                 let Some(img) = self.images.get(&id).cloned() else {
                     return err(id, "ENOENT:no such image");
                 };
-                let (cols, rows) = size_in_cells(&cmd, &img, cell);
+                let (cols, rows, fit) = size_in_cells(&cmd, &img, cell);
                 return Action::Place {
                     image: id,
+                    placement: cmd.num('p'),
                     cols,
                     rows,
+                    fit,
                     move_cursor: cmd.num('C') == 0,
                     reply: ok(id),
                 };
@@ -367,7 +401,7 @@ impl Store {
         match decode(&cmd) {
             Ok(img) => {
                 let img = std::sync::Arc::new(img);
-                let (cols, rows) = size_in_cells(&cmd, &img, cell);
+                let (cols, rows, fit) = size_in_cells(&cmd, &img, cell);
                 self.images.insert(id, img);
                 // Keep memory bounded: at most 64 images.
                 if self.images.len() > 64 {
@@ -387,8 +421,10 @@ impl Store {
                 if action == "T" {
                     Action::Place {
                         image: id,
+                        placement: cmd.num('p'),
                         cols,
                         rows,
+                        fit,
                         move_cursor: cmd.num('C') == 0,
                         reply: ok(id),
                     }
@@ -404,7 +440,10 @@ impl Store {
     }
 }
 
-fn size_in_cells(cmd: &Command, img: &Image, cell: (u32, u32)) -> (usize, usize) {
+/// The box of cells a picture takes and how it fills it, by the kitty
+/// rules: no `c=`/`r=` is the picture's own size; one of them keeps its
+/// aspect (scaled up or down); both stretch it to exactly that box.
+fn size_in_cells(cmd: &Command, img: &Image, cell: (u32, u32)) -> (usize, usize, Fit) {
     let (cw, ch) = (cell.0.max(1), cell.1.max(1));
     let c = cmd.num('c') as usize;
     let r = cmd.num('r') as usize;
@@ -412,18 +451,19 @@ fn size_in_cells(cmd: &Command, img: &Image, cell: (u32, u32)) -> (usize, usize)
         (0, 0) => (
             (img.w as u32).div_ceil(cw) as usize,
             (img.h as u32).div_ceil(ch) as usize,
+            Fit::Native,
         ),
         (c, 0) => {
             let rows =
                 (c as f32 * cw as f32 * img.h as f32 / img.w.max(1) as f32 / ch as f32).ceil();
-            (c, rows.max(1.0) as usize)
+            (c, rows.max(1.0) as usize, Fit::Aspect)
         }
         (0, r) => {
             let cols =
                 (r as f32 * ch as f32 * img.w as f32 / img.h.max(1) as f32 / cw as f32).ceil();
-            (cols.max(1.0) as usize, r)
+            (cols.max(1.0) as usize, r, Fit::Aspect)
         }
-        (c, r) => (c, r),
+        (c, r) => (c, r, Fit::Stretch),
     }
 }
 
@@ -455,6 +495,18 @@ fn decode(cmd: &Command) -> Result<Image, String> {
                 return Err("EINVAL:size does not match the data".into());
             }
             let mut out = Vec::with_capacity(w * h * 4);
+            if bpp == 3 {
+                // Opaque: nothing to premultiply (a visualiser sends one of
+                // these every frame).
+                for px in data.chunks_exact(3).take(w * h) {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+                return Ok(Image {
+                    w: w as i32,
+                    h: h as i32,
+                    data: out,
+                });
+            }
             for px in data.chunks(bpp).take(w * h) {
                 let a = if bpp == 4 { px[3] } else { 255 } as u32;
                 let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
@@ -586,5 +638,85 @@ mod tests {
             Action::Reply(_)
         ));
         assert!(st.images.contains_key(&3));
+    }
+
+    fn placed(st: &mut Store, raw: &str) -> (usize, usize, Fit, u32) {
+        match st.command(raw.as_bytes(), (10, 20)) {
+            Action::Place {
+                cols,
+                rows,
+                fit,
+                placement,
+                ..
+            } => (cols, rows, fit, placement),
+            _ => panic!("not placed: {raw}"),
+        }
+    }
+
+    #[test]
+    fn the_box_and_fit_follow_the_c_and_r_keys() {
+        let mut st = Store::default();
+        let px = base64_encode(&[255u8; 3 * 40 * 20]);
+        // Neither: its own size (40 x 20 pixels in 10 x 20 cells).
+        let (c, r, f, _) = placed(&mut st, &format!("a=T,f=24,s=40,v=20,i=1;{px}"));
+        assert_eq!((c, r, f), (4, 1, Fit::Native));
+        // Columns only: the aspect decides the rows, scaled up.
+        let (c, r, f, _) = placed(&mut st, &format!("a=T,f=24,s=40,v=20,i=1,c=20;{px}"));
+        assert_eq!((c, r, f), (20, 5, Fit::Aspect));
+        // Rows only.
+        let (c, r, f, _) = placed(&mut st, &format!("a=T,f=24,s=40,v=20,i=1,r=2;{px}"));
+        assert_eq!((c, r, f), (8, 2, Fit::Aspect));
+        // Both: exactly that box, stretched (as NIRUAUVI fills a window).
+        let (c, r, f, p) = placed(
+            &mut st,
+            &format!("a=T,f=24,s=40,v=20,i=1,p=1,c=300,r=70;{px}"),
+        );
+        assert_eq!((c, r, f, p), (300, 70, Fit::Stretch, 1));
+        // A placement of a stored image (a=p) follows the same rules.
+        let (c, r, f, _) = placed(&mut st, "a=p,i=1,c=3,r=9");
+        assert_eq!((c, r, f), (3, 9, Fit::Stretch));
+    }
+
+    fn at(image: u32, id: u32, line: i64) -> Placement {
+        Placement {
+            image,
+            abs_line: line,
+            col: 0,
+            cols: 10,
+            rows: 5,
+            id,
+            fit: Fit::Stretch,
+        }
+    }
+
+    #[test]
+    fn a_frame_under_the_same_placement_id_replaces_the_last_one() {
+        let mut st = Store::default();
+        for _ in 0..500 {
+            st.place(at(7, 1, 0));
+        }
+        assert_eq!(st.placements.len(), 1);
+        // Another placement id, or another image, is a placement of its own.
+        st.place(at(7, 2, 0));
+        st.place(at(8, 1, 0));
+        assert_eq!(st.placements.len(), 3);
+        // Without an id: the same picture again at the same place replaces
+        // it, elsewhere it is shown twice (icat of one file twice).
+        st.place(at(9, 0, 3));
+        st.place(at(9, 0, 3));
+        st.place(at(9, 0, 9));
+        assert_eq!(st.placements.iter().filter(|p| p.image == 9).count(), 2);
+    }
+
+    #[test]
+    fn deleting_with_a_placement_id_keeps_the_others() {
+        let mut st = Store::default();
+        st.place(at(7, 1, 0));
+        st.place(at(7, 2, 0));
+        st.command(b"a=d,d=i,i=7,p=1", (10, 20));
+        assert_eq!(st.placements.len(), 1);
+        assert_eq!(st.placements[0].id, 2);
+        st.command(b"a=d,d=i,i=7", (10, 20));
+        assert!(st.placements.is_empty());
     }
 }

@@ -112,10 +112,14 @@ pub struct App {
     bell_until: Option<Instant>,
     blink_on: bool,
     blink_at: Instant,
-    /// Scaled pictures by (image id, width, height), with the picture they
-    /// were scaled from: a program that sends a new picture under the same id
-    /// (NPLAY's album cover) must not get the old one back.
-    scaled: HashMap<(u32, i32, i32), ScaledPicture>,
+    /// Scaled pictures by (image id, box width, box height, fit), with the
+    /// picture they were scaled from: a program that sends a new picture
+    /// under the same id (NPLAY's album cover, NIRUAUVI's frames) must not
+    /// get the old one back.
+    scaled: HashMap<(u32, i32, i32, crate::image::Fit), ScaledPicture>,
+    /// Enlarged pictures by image id: the picture and, when it is opaque,
+    /// its pixels in the canvas's format (drawn without a scaled copy).
+    opaque: HashMap<u32, (Arc<Image>, Option<crate::image::Opaque>)>,
     theme_reload: Option<Instant>,
     last_draw: Instant,
     started: Instant,
@@ -244,6 +248,7 @@ impl App {
             blink_on: true,
             blink_at: Instant::now(),
             scaled: HashMap::new(),
+            opaque: HashMap::new(),
             theme_reload: None,
             last_draw: Instant::now() - Duration::from_secs(1),
             started,
@@ -296,6 +301,7 @@ impl App {
             cell_height: self.fonts.cell_h as u16,
         });
         self.scaled.clear();
+        self.opaque.clear();
         self.dirty = true;
     }
 
@@ -1688,6 +1694,7 @@ impl App {
                 self.cols as i32 * cw,
                 self.lines as i32 * ch,
             ));
+            let (mut used, mut seen) = (Vec::new(), Vec::new());
             for p in places {
                 let row = p.abs_line - history + offset as i64;
                 if row + p.rows as i64 <= 0 || row >= self.lines as i64 {
@@ -1697,22 +1704,56 @@ impl App {
                     continue;
                 };
                 let (bw, bh) = (p.cols as i32 * cw, p.rows as i32 * ch);
-                let key = (p.image, bw, bh);
-                let scaled = match self.scaled.get(&key) {
-                    Some((source, scaled)) if Arc::ptr_eq(source, img) => scaled.clone(),
-                    _ => {
-                        let scaled = Arc::new(crate::image::scale_to_fit(img, bw, bh));
-                        self.scaled.insert(key, (img.clone(), scaled.clone()));
-                        scaled
+                let (x, y) = (ox + p.col as i32 * cw, oy + row as i32 * ch);
+                if crate::image::fitted_size(img.w, img.h, bw, bh, p.fit) == (img.w, img.h) {
+                    self.cv.image(x, y, img, 255);
+                    continue;
+                }
+                let (fw, fh) = crate::image::fitted_size(img.w, img.h, bw, bh, p.fit);
+                if fw >= img.w && fh >= img.h {
+                    // Enlarged (NIRUAUVI's frames, a small picture with c=
+                    // and r=): an opaque one goes straight onto the canvas,
+                    // without a scaled copy.
+                    seen.push(p.image);
+                    let entry = self
+                        .opaque
+                        .entry(p.image)
+                        .or_insert_with(|| (img.clone(), crate::image::opaque(img)));
+                    if !Arc::ptr_eq(&entry.0, img) {
+                        *entry = (img.clone(), crate::image::opaque(img));
                     }
-                };
-                self.cv
-                    .image(ox + p.col as i32 * cw, oy + row as i32 * ch, &scaled, 255);
+                    if let Some(op) = &entry.1 {
+                        crate::image::stretch_onto(&mut self.cv, op, Rect::new(x, y, fw, fh));
+                        continue;
+                    }
+                }
+                let key = (p.image, bw, bh, p.fit);
+                used.push(key);
+                let entry = self.scaled.entry(key).or_insert_with(|| {
+                    let empty = Image {
+                        w: 0,
+                        h: 0,
+                        data: Vec::new(),
+                    };
+                    (img.clone(), Arc::new(empty))
+                });
+                if !Arc::ptr_eq(&entry.0, img) || entry.1.w == 0 {
+                    // A new picture under this id (the next frame of an
+                    // animation): scaled into the last frame's buffer.
+                    entry.0 = img.clone();
+                    match Arc::get_mut(&mut entry.1) {
+                        Some(buf) => crate::image::scale_into(img, bw, bh, p.fit, buf),
+                        None => entry.1 = Arc::new(crate::image::scale(img, bw, bh, p.fit)),
+                    }
+                }
+                let scaled = entry.1.clone();
+                self.cv.image(x, y, &scaled, 255);
             }
             self.cv.reset_clip();
-            if self.scaled.len() > 64 {
-                self.scaled.clear();
-            }
+            // Only what is on screen is kept: a window being resized would
+            // otherwise keep a large copy of a picture for every size.
+            self.scaled.retain(|k, _| used.contains(k));
+            self.opaque.retain(|k, _| seen.contains(k));
         }
         // The cursor, when it is on screen.
         let show = mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;

@@ -467,24 +467,25 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Opt
                         Ok(Action::Reply(r)) => listener.write(r.as_bytes()),
                         Ok(Action::Place {
                             image,
+                            placement,
                             cols,
                             rows,
+                            fit,
                             move_cursor,
                             reply,
                         }) => {
                             let cursor = t.grid().cursor.point;
                             let abs = t.grid().history_size() as i64 + cursor.line.0 as i64;
                             if let Ok(mut g) = graphics.lock() {
-                                g.placements.push(Placement {
+                                g.place(Placement {
                                     image,
                                     abs_line: abs,
                                     col: cursor.column.0,
                                     cols,
                                     rows,
+                                    id: placement,
+                                    fit,
                                 });
-                                // Placements far above the history are dropped.
-                                let oldest = abs - 20_000;
-                                g.placements.retain(|p| p.abs_line > oldest);
                             }
                             if move_cursor {
                                 // As kitty: the cursor ends after the picture, on its last row.

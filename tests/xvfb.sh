@@ -72,6 +72,19 @@ out += "\x1b_Ga=T,f=100,t=d,i=31,q=2,C=1,c=8,r=4;" + data + "\x1b\\"
 sys.stdout.write(out)
 sys.stdout.flush()
 PY
+# An animation as NIRUAUVI sends it: a tiny raw RGB frame under one image
+# and placement id, many times, with c= and r= the whole terminal. kitty
+# stretches it to fill that box; each frame replaces the last placement.
+cat > "$SB/frames.py" <<'PY'
+import base64, os, sys
+cols, rows = os.get_terminal_size()
+out = "\x1b_Ga=d,d=I,i=7,q=2\x1b\\"
+for n in range(0 if sys.argv[1:] else 300):
+    data = base64.b64encode(bytes([0, 200, n % 2]) * 4).decode()
+    out += "\x1b[H\x1b_Ga=T,f=24,s=2,v=2,i=7,p=1,q=2,C=1,c=%d,r=%d;%s\x1b\\" % (cols, rows - 1, data)
+sys.stdout.write(out)
+sys.stdout.flush()
+PY
 NIRUTERM_TIMING=1 "$BIN" -e bash --norc 2>"$SB/err" &
 T=$!
 PIDS="$PIDS $T"
@@ -97,6 +110,12 @@ k "clear; python3 $SB/cover.py $SB/red.png; sleep 0.3; python3 $SB/cover.py $SB/
 sleep 0.8
 px=$(pixel 20 20)
 [ "$px" = 0000ff ] || fail "the old picture stayed under a reused id: $px"
+# The 2x2 frames fill the window, not a 2x2 corner.
+k "clear; python3 $SB/frames.py; sleep 0.3"
+sleep 0.6
+px=$(pixel 400 250)
+[ "${px%??}" = 00c8 ] || fail "the frames do not fill their c x r box: $px"
+k "clear; python3 $SB/frames.py delete"
 # Resizing reaches the program as a new size.
 k "stty size > $SB/size1"
 xdotool windowsize "$W" 700 400

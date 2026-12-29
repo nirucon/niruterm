@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pictures fill the box a program asks for, as in kitty: with both columns
+  and rows (`c=` and `r=`) a picture is stretched to exactly that box, also
+  when it is smaller (it was drawn at its own size in the corner); with one
+  of them it is scaled up as well as down, keeping its aspect. NIRUAUVI in
+  a terminal now fills the window.
+- A picture placed again under the same placement id (`p=`) replaces the
+  last placement, as in kitty. Every frame of an animation used to add one,
+  so NIRUAUVI made NIRUTERM draw more and more pictures per frame until it
+  used a whole core. Deleting with `d=i` and `p=` removes only that
+  placement.
+
+### Faster
+
+- Enlarged opaque pictures are drawn straight onto the window with bilinear
+  filtering (no scaled copy), opaque rows are copied without blending, and
+  raw RGB frames are not premultiplied. A frame stretched to a 3440x1440
+  window takes about 4 ms. Scaled copies are kept only for pictures on
+  screen.
+
 ## 0.7.1 (2026-12-23)
 
 ### Fixed

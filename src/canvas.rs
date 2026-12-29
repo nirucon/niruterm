@@ -74,6 +74,10 @@ impl Canvas {
         self.clip = Rect::new(0, 0, w, h);
     }
 
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
     pub fn set_clip(&mut self, r: Rect) {
         self.clip = r.intersect(&Rect::new(0, 0, self.w, self.h));
     }
@@ -138,6 +142,22 @@ impl Canvas {
         for py in area.y..area.y + area.h {
             let src_row = ((py - y) * img.w) as usize * 4;
             let dst_row = (py * self.w) as usize;
+            if alpha >= 255 {
+                // An opaque row (photos, a visualiser's frames) is a plain
+                // copy, which the compiler vectorises.
+                let s0 = src_row + (area.x - x) as usize * 4;
+                let src = &img.data[s0..s0 + area.w as usize * 4];
+                if src.chunks_exact(4).all(|p| p[3] == 255) {
+                    let d0 = dst_row + area.x as usize;
+                    for (d, p) in self.px[d0..d0 + area.w as usize]
+                        .iter_mut()
+                        .zip(src.chunks_exact(4))
+                    {
+                        *d = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+                    }
+                    continue;
+                }
+            }
             for px in area.x..area.x + area.w {
                 let s = src_row + (px - x) as usize * 4;
                 let (r, g, b, a) = (
@@ -245,6 +265,30 @@ mod tests {
         c.fill(Rect::new(0, 0, 10, 10), 0x123456);
         assert_eq!(c.px[4 * 10 + 4], 0);
         assert_eq!(c.px[5 * 10 + 5], 0x123456);
+    }
+
+    #[test]
+    fn opaque_rows_are_copied_and_translucent_ones_blended() {
+        let mut c = Canvas::new(3, 2);
+        c.px.fill(0x0000ff);
+        // Row 0 opaque red; row 1 red at half coverage (premultiplied).
+        let img = Image {
+            w: 3,
+            h: 2,
+            data: [[255, 0, 0, 255]; 3]
+                .concat()
+                .into_iter()
+                .chain([[128, 0, 0, 128]; 3].concat())
+                .collect(),
+        };
+        c.image(0, 0, &img, 255);
+        assert_eq!(c.px[0], 0xff0000);
+        assert_eq!(c.px[2], 0xff0000);
+        let v = c.px[3];
+        assert!(
+            (v >> 16) >= 126 && (v >> 16) <= 130 && (v & 0xff) >= 125,
+            "{v:06x}"
+        );
     }
 
     #[test]
