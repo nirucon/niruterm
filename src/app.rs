@@ -117,13 +117,13 @@ pub struct App {
     /// under the same id (NPLAY's album cover, NIRUAUVI's frames) must not
     /// get the old one back.
     scaled: HashMap<(u32, i32, i32, crate::image::Fit), ScaledPicture>,
-    /// Enlarged pictures by image id: the picture and, when it is opaque,
-    /// its pixels in the canvas's format (drawn without a scaled copy).
-    opaque: HashMap<u32, (Arc<Image>, Option<crate::image::Opaque>)>,
     theme_reload: Option<Instant>,
     last_draw: Instant,
     started: Instant,
     shown: bool,
+    /// `NIRUTERM_TIMING`: frames drawn, drawing and presenting time since
+    /// the last report (printed every five seconds while drawing).
+    timing: Option<(Instant, u32, Duration, Duration)>,
     mouse_btn: Option<u8>,
     drop_source: Option<Window>,
     search: Option<Search>,
@@ -248,11 +248,12 @@ impl App {
             blink_on: true,
             blink_at: Instant::now(),
             scaled: HashMap::new(),
-            opaque: HashMap::new(),
             theme_reload: None,
             last_draw: Instant::now() - Duration::from_secs(1),
             started,
             shown: false,
+            timing: std::env::var_os("NIRUTERM_TIMING")
+                .map(|_| (Instant::now(), 0, Duration::ZERO, Duration::ZERO)),
             mouse_btn: None,
             drop_source: None,
             search: None,
@@ -301,7 +302,6 @@ impl App {
             cell_height: self.fonts.cell_h as u16,
         });
         self.scaled.clear();
-        self.opaque.clear();
         self.dirty = true;
     }
 
@@ -420,8 +420,25 @@ impl App {
                 // drawn as it settles, not once per read.
                 let since = self.last_draw.elapsed();
                 if since >= Duration::from_millis(8) {
+                    let t0 = Instant::now();
                     self.draw();
+                    let t1 = Instant::now();
                     self.x.present(&self.cv)?;
+                    if let Some((since, n, draw, present)) = self.timing.as_mut() {
+                        *n += 1;
+                        *draw += t1 - t0;
+                        *present += t1.elapsed();
+                        let secs = since.elapsed().as_secs_f64();
+                        if secs >= 5.0 {
+                            eprintln!(
+                                "niruterm: {:.1} frames/s, drawing {:.2} ms, presenting {:.2} ms a frame",
+                                *n as f64 / secs,
+                                draw.as_secs_f64() * 1000.0 / *n as f64,
+                                present.as_secs_f64() * 1000.0 / *n as f64
+                            );
+                            self.timing = Some((Instant::now(), 0, Duration::ZERO, Duration::ZERO));
+                        }
+                    }
                     self.dirty = false;
                     self.last_draw = Instant::now();
                     if !self.shown {
@@ -1487,12 +1504,46 @@ impl App {
         let (ox, oy) = self.origin();
         let (w, h) = (self.cv.w, self.cv.h);
         self.cv.reset_clip();
-        self.cv.fill(Rect::new(0, 0, w, h), pal.bg);
-        self.retro_border();
         let term = self.session.term.clone();
         let t = term.lock();
+        let history = t.grid().history_size() as i64;
         let content = t.renderable_content();
         let offset = content.display_offset as i32;
+        // Pictures, anchored to their grid lines: taken now, so that the
+        // background under an opaque one (a visualiser filling the window)
+        // is not filled for nothing.
+        let grid = Rect::new(ox, oy, self.cols as i32 * cw, self.lines as i32 * ch);
+        let pictures = self
+            .session
+            .graphics
+            .lock()
+            .map(|g| (g.placements.clone(), g.images.clone(), g.opaque.clone()))
+            .ok();
+        let shown_lines = self.lines as i64;
+        let place = move |p: &crate::graphics::Placement, img: &Image| {
+            let row = p.abs_line - history + offset as i64;
+            if row + p.rows as i64 <= 0 || row >= shown_lines {
+                return None;
+            }
+            let (bw, bh) = (p.cols as i32 * cw, p.rows as i32 * ch);
+            let (fw, fh) = crate::image::fitted_size(img.w, img.h, bw, bh, p.fit);
+            Some((ox + p.col as i32 * cw, oy + row as i32 * ch, bw, bh, fw, fh))
+        };
+        let covered = pictures
+            .as_ref()
+            .and_then(|(places, images, opaque)| {
+                places
+                    .iter()
+                    .filter(|p| opaque.contains(&p.image))
+                    .filter_map(|p| {
+                        let (x, y, _, _, fw, fh) = place(p, images.get(&p.image)?)?;
+                        Some(Rect::new(x, y, fw, fh).intersect(&grid))
+                    })
+                    .max_by_key(|r| r.w as i64 * r.h as i64)
+            })
+            .unwrap_or_default();
+        self.cv.fill_around(Rect::new(0, 0, w, h), covered, pal.bg);
+        self.retro_border();
         let colors = content.colors;
         let sel = content.selection;
         let cursor = content.cursor;
@@ -1579,7 +1630,6 @@ impl App {
                 link: cell.hyperlink().is_some(),
             });
         }
-        let history = t.grid().history_size() as i64;
         let cursor_style = t.cursor_style();
         drop(t);
         // Backgrounds first, then text, so wide glyphs are not cut.
@@ -1680,52 +1730,27 @@ impl App {
                     .fill(Rect::new(x, y + ch / 2, cw * span, (ch / 14).max(1)), c.fg);
             }
         }
-        // Pictures, anchored to their grid lines.
-        let placements = self
-            .session
-            .graphics
-            .lock()
-            .map(|g| (g.placements.clone(), g.images.clone()))
-            .ok();
-        if let Some((places, images)) = placements {
-            self.cv.set_clip(Rect::new(
-                ox,
-                oy,
-                self.cols as i32 * cw,
-                self.lines as i32 * ch,
-            ));
-            let (mut used, mut seen) = (Vec::new(), Vec::new());
+        // The pictures, over the text.
+        if let Some((places, images, opaque)) = &pictures {
+            self.cv.set_clip(grid);
+            let mut used = Vec::new();
             for p in places {
-                let row = p.abs_line - history + offset as i64;
-                if row + p.rows as i64 <= 0 || row >= self.lines as i64 {
-                    continue;
-                }
                 let Some(img) = images.get(&p.image) else {
                     continue;
                 };
-                let (bw, bh) = (p.cols as i32 * cw, p.rows as i32 * ch);
-                let (x, y) = (ox + p.col as i32 * cw, oy + row as i32 * ch);
-                if crate::image::fitted_size(img.w, img.h, bw, bh, p.fit) == (img.w, img.h) {
+                let Some((x, y, bw, bh, fw, fh)) = place(p, img) else {
+                    continue;
+                };
+                if (fw, fh) == (img.w, img.h) {
                     self.cv.image(x, y, img, 255);
                     continue;
                 }
-                let (fw, fh) = crate::image::fitted_size(img.w, img.h, bw, bh, p.fit);
-                if fw >= img.w && fh >= img.h {
-                    // Enlarged (NIRUAUVI's frames, a small picture with c=
-                    // and r=): an opaque one goes straight onto the canvas,
+                if fw >= img.w && fh >= img.h && opaque.contains(&p.image) {
+                    // Enlarged and opaque (NIRUAUVI's frames, a small
+                    // picture with c= and r=): straight onto the canvas,
                     // without a scaled copy.
-                    seen.push(p.image);
-                    let entry = self
-                        .opaque
-                        .entry(p.image)
-                        .or_insert_with(|| (img.clone(), crate::image::opaque(img)));
-                    if !Arc::ptr_eq(&entry.0, img) {
-                        *entry = (img.clone(), crate::image::opaque(img));
-                    }
-                    if let Some(op) = &entry.1 {
-                        crate::image::stretch_onto(&mut self.cv, op, Rect::new(x, y, fw, fh));
-                        continue;
-                    }
+                    crate::image::stretch_onto(&mut self.cv, img, Rect::new(x, y, fw, fh));
+                    continue;
                 }
                 let key = (p.image, bw, bh, p.fit);
                 used.push(key);
@@ -1753,7 +1778,6 @@ impl App {
             // Only what is on screen is kept: a window being resized would
             // otherwise keep a large copy of a picture for every size.
             self.scaled.retain(|k, _| used.contains(k));
-            self.opaque.retain(|k, _| seen.contains(k));
         }
         // The cursor, when it is on screen.
         let show = mode.contains(TermMode::SHOW_CURSOR) && cursor.shape != CursorShape::Hidden;

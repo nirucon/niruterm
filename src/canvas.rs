@@ -190,6 +190,22 @@ impl Canvas {
         }
     }
 
+    /// Fill `r` except `hole` (which is drawn over anyway, by an opaque
+    /// picture).
+    pub fn fill_around(&mut self, r: Rect, hole: Rect, color: u32) {
+        let hole = hole.intersect(&r);
+        if hole.w <= 0 || hole.h <= 0 {
+            self.fill(r, color);
+            return;
+        }
+        let (r1, h1) = (r.y + r.h, hole.y + hole.h);
+        self.fill(Rect::new(r.x, r.y, r.w, hole.y - r.y), color);
+        self.fill(Rect::new(r.x, h1, r.w, r1 - h1), color);
+        self.fill(Rect::new(r.x, hole.y, hole.x - r.x, hole.h), color);
+        let hx1 = hole.x + hole.w;
+        self.fill(Rect::new(hx1, hole.y, r.x + r.w - hx1, hole.h), color);
+    }
+
     /// Blend a translucent rectangle (selection rubber band, hover).
     pub fn tint(&mut self, r: Rect, color: u32, a: u32) {
         let r = r.intersect(&self.clip);
@@ -289,6 +305,21 @@ mod tests {
             (v >> 16) >= 126 && (v >> 16) <= 130 && (v & 0xff) >= 125,
             "{v:06x}"
         );
+    }
+
+    #[test]
+    fn fill_around_leaves_only_the_hole() {
+        let mut c = Canvas::new(10, 10);
+        c.px.fill(7);
+        c.fill_around(Rect::new(0, 0, 10, 10), Rect::new(2, 3, 4, 5), 1);
+        for y in 0..10 {
+            for x in 0..10 {
+                let inside = (2..6).contains(&x) && (3..8).contains(&y);
+                assert_eq!(c.px[y * 10 + x], if inside { 7 } else { 1 }, "{x},{y}");
+            }
+        }
+        c.fill_around(Rect::new(0, 0, 10, 10), Rect::default(), 2);
+        assert!(c.px.iter().all(|p| *p == 2));
     }
 
     #[test]

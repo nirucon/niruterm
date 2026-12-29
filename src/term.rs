@@ -4,7 +4,7 @@
 //! owes the program (cursor position, colours, images) go straight back to
 //! the PTY from the thread. The shell's prompt marks (OSC 133) are kept in
 //! `marks` (see marks.rs), the folder it reports (OSC 7) in `reported`.
-use crate::graphics::{Action, Piece, Placement, Scanner, Store};
+use crate::graphics::{prepare, Action, Piece, Placement, Scanner, Store};
 use crate::marks::{Finished, Marks};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
@@ -402,7 +402,6 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Opt
             }
             Err(_) => break,
         };
-        let mut t = term.lock();
         let mut pieces: Vec<Vec<u8>> = Vec::new();
         // Collect first: the scanner borrows the buffer.
         let mut order: Vec<Item> = Vec::new();
@@ -432,6 +431,21 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Opt
                 }
             }
         });
+        // Pictures are read and decoded before the terminal is locked: a
+        // large one (a visualiser's frame, every frame) must not hold up
+        // drawing.
+        let mut ready = Vec::new();
+        for item in &order {
+            if let Item::Command(k) = item {
+                let cmd = graphics.lock().ok().and_then(|mut g| g.gather(&pieces[*k]));
+                ready.push(cmd.map(|c| {
+                    let pic = prepare(&c);
+                    (c, pic)
+                }));
+            }
+        }
+        let mut ready = ready.into_iter();
+        let mut t = term.lock();
         // Marks are moved with the output only once the shell has sent one.
         let mut marks = marks_arc.lock().ok();
         let had_marks = marks.as_ref().is_some_and(|m| !m.is_empty());
@@ -457,12 +471,15 @@ fn reader(mut file: std::fs::File, shared: Shared, history: usize, greeting: Opt
                         listener.send(Note::Finished(f));
                     }
                 }
-                Item::Command(k) => {
+                Item::Command(_) => {
                     let cell = size
                         .lock()
                         .map(|s| (s.cell_width as u32, s.cell_height as u32))
                         .unwrap_or((8, 16));
-                    let action = graphics.lock().map(|mut g| g.command(&pieces[k], cell));
+                    let Some(Some((cmd, pic))) = ready.next() else {
+                        continue;
+                    };
+                    let action = graphics.lock().map(|mut g| g.apply(cmd, pic, cell));
                     match action {
                         Ok(Action::Reply(r)) => listener.write(r.as_bytes()),
                         Ok(Action::Place {

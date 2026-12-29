@@ -216,44 +216,20 @@ fn grow_into(img: &Image, nw: i32, nh: i32, out: &mut Image) {
     }
 }
 
-/// An opaque picture in the canvas's own pixel format (0x00RRGGBB).
-pub struct Opaque {
-    pub w: i32,
-    pub h: i32,
-    pub px: Vec<u32>,
-}
-
-/// `img` as an `Opaque` picture, or None when any pixel lets the background
-/// through.
-pub fn opaque(img: &Image) -> Option<Opaque> {
-    let n = (img.w.max(0) * img.h.max(0)) as usize;
-    let data = img.data.get(..n * 4)?;
-    if n == 0 || !data.chunks_exact(4).all(|p| p[3] == 255) {
-        return None;
-    }
-    Some(Opaque {
-        w: img.w,
-        h: img.h,
-        px: data
-            .chunks_exact(4)
-            .map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-            .collect(),
-    })
-}
-
-/// Draw `img` enlarged into `dst` with bilinear filtering, straight onto the
-/// canvas (inside its clip): no scaled copy is made, so an animation that
-/// sends a new frame every time costs one pass over the visible pixels.
+/// Draw the opaque `img` enlarged into `dst` with bilinear filtering,
+/// straight onto the canvas (inside its clip): no scaled copy is made, so an
+/// animation that sends a new frame every time costs one pass over the
+/// visible pixels. (Alpha is ignored: only for pictures without any.)
 /// Each source row is interpolated across once, then every canvas row is a
 /// blend of two of them (four channels per multiply, which the compiler
 /// turns into SIMD).
-pub fn stretch_onto(cv: &mut Canvas, img: &Opaque, dst: Rect) {
+pub fn stretch_onto(cv: &mut Canvas, img: &Image, dst: Rect) {
     let area = dst.intersect(&cv.clip());
     if area.w <= 0 || area.h <= 0 || img.w <= 0 || img.h <= 0 {
         return;
     }
     let (sw, sh) = (img.w as usize, img.h as usize);
-    if img.px.len() < sw * sh {
+    if img.data.len() < sw * sh * 4 {
         return;
     }
     let skip_x = (area.x - dst.x) as usize;
@@ -263,49 +239,77 @@ pub fn stretch_onto(cv: &mut Canvas, img: &Opaque, dst: Rect) {
     // Across a row: the two source pixels of every column are gathered,
     // then blended with that column's weight byte by byte (vectorised).
     let weights: Vec<u16> = xt.iter().flat_map(|t| [t.2 as u16; 4]).collect();
-    let (mut left, mut right) = (vec![0u32; xt.len()], vec![0u32; xt.len()]);
-    let mut across = |sy: usize, row: &mut [u32]| {
-        let line = &img.px[sy * sw..(sy + 1) * sw];
-        for ((l, r), &(x0, x1, _)) in left.iter_mut().zip(right.iter_mut()).zip(xt) {
-            *l = line[x0];
-            *r = line[x1];
-        }
-        let out = as_bytes_mut(row);
-        for (((d, &a), &b), &w) in out
-            .iter_mut()
-            .zip(as_bytes(&left))
-            .zip(as_bytes(&right))
-            .zip(&weights)
-        {
-            *d = ((a as u16 * (256 - w) + b as u16 * w) >> 8) as u8;
+    let stride = cv.w as usize;
+    let (x, n) = (area.x as usize, area.w as usize);
+    // One band of canvas rows (`rows` starts at the band's first row).
+    let band = |rows: &mut [u32], yt: &[(usize, usize, u32)]| {
+        let (mut left, mut right) = (vec![0u32; n], vec![0u32; n]);
+        let mut across = |sy: usize, row: &mut [u32]| {
+            let line = &img.data[sy * sw * 4..(sy + 1) * sw * 4];
+            // RGBA bytes to the canvas's 0x00RRGGBB.
+            let px = |x: usize| {
+                let p = &line[x * 4..x * 4 + 4];
+                (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
+            };
+            for ((l, r), &(x0, x1, _)) in left.iter_mut().zip(right.iter_mut()).zip(xt) {
+                *l = px(x0);
+                *r = px(x1);
+            }
+            let out = as_bytes_mut(row);
+            for (((d, &a), &b), &w) in out
+                .iter_mut()
+                .zip(as_bytes(&left))
+                .zip(as_bytes(&right))
+                .zip(&weights)
+            {
+                *d = ((a as u16 * (256 - w) + b as u16 * w) >> 8) as u8;
+            }
+        };
+        let (mut r0, mut r1) = (vec![0u32; n], vec![0u32; n]);
+        let (mut h0, mut h1) = (usize::MAX, usize::MAX);
+        for (k, &(y0, y1, wy)) in yt.iter().enumerate() {
+            let o = &mut rows[k * stride + x..k * stride + x + n];
+            if h0 != y0 {
+                if h1 == y0 {
+                    std::mem::swap(&mut r0, &mut r1);
+                    std::mem::swap(&mut h0, &mut h1);
+                } else {
+                    across(y0, &mut r0);
+                    h0 = y0;
+                }
+            }
+            if wy == 0 {
+                o.copy_from_slice(&r0);
+                continue;
+            }
+            if h1 != y1 {
+                across(y1, &mut r1);
+                h1 = y1;
+            }
+            blend_rows(as_bytes_mut(o), as_bytes(&r0), as_bytes(&r1), wy);
         }
     };
-    let n = area.w as usize;
-    let (mut r0, mut r1) = (vec![0u32; n], vec![0u32; n]);
-    let (mut h0, mut h1) = (usize::MAX, usize::MAX);
-    let stride = cv.w as usize;
-    for (k, &(y0, y1, wy)) in yt.iter().enumerate() {
-        let start = (area.y as usize + k) * stride + area.x as usize;
-        let o = &mut cv.px[start..start + n];
-        if h0 != y0 {
-            if h1 == y0 {
-                std::mem::swap(&mut r0, &mut r1);
-                std::mem::swap(&mut h0, &mut h1);
-            } else {
-                across(y0, &mut r0);
-                h0 = y0;
-            }
-        }
-        if wy == 0 {
-            o.copy_from_slice(&r0);
-            continue;
-        }
-        if h1 != y1 {
-            across(y1, &mut r1);
-            h1 = y1;
-        }
-        blend_rows(as_bytes_mut(o), as_bytes(&r0), as_bytes(&r1), wy);
+    let top = area.y as usize * stride;
+    let rows = &mut cv.px[top..top + yt.len() * stride];
+    // A big picture is drawn in bands on a few cores: one core cannot fill
+    // a 3440x1440 window's memory in time for 60 frames a second.
+    let workers = if n * yt.len() >= 1 << 20 {
+        static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |c| c.get().min(4)))
+    } else {
+        1
+    };
+    if workers <= 1 {
+        band(rows, yt);
+        return;
     }
+    let per = yt.len().div_ceil(workers);
+    let band = &band;
+    std::thread::scope(|s| {
+        for (rows, yt) in rows.chunks_mut(per * stride).zip(yt.chunks(per)) {
+            s.spawn(move || band(rows, yt));
+        }
+    });
 }
 
 /// `out` = `a` blended towards `b` by `w`/256, byte by byte: 16-bit lanes,
@@ -417,11 +421,10 @@ mod tests {
             h: 1,
             data: vec![0, 0, 0, 255, 255, 255, 255, 255],
         };
-        let op = opaque(&img).unwrap();
         let mut cv = Canvas::new(20, 10);
         cv.px.fill(0x123456);
         cv.set_clip(Rect::new(0, 0, 20, 8));
-        stretch_onto(&mut cv, &op, Rect::new(2, 2, 16, 10));
+        stretch_onto(&mut cv, &img, Rect::new(2, 2, 16, 10));
         // Outside the box and below the clip: untouched.
         assert_eq!(cv.px[0], 0x123456);
         assert_eq!(cv.px[2 * 20 + 1], 0x123456);
@@ -444,14 +447,6 @@ mod tests {
             .max()
             .unwrap();
         assert!(diff <= 1, "{diff}");
-    }
-
-    #[test]
-    fn a_picture_that_lets_the_background_through_is_not_opaque() {
-        assert!(opaque(&solid(3, 3, [1, 2, 3, 255])).is_some());
-        let mut img = solid(3, 3, [1, 2, 3, 255]);
-        img.data[4 * 4 + 3] = 128;
-        assert!(opaque(&img).is_none());
     }
 
     /// A visualiser frame (1500 x 600) stretched to a 3440 x 1440 window, as
@@ -478,15 +473,7 @@ mod tests {
         eprintln!("draw 3440x1440 opaque: {per:.2} ms per frame");
         let t = std::time::Instant::now();
         for _ in 0..n {
-            let op = opaque(&img).unwrap();
-            stretch_onto(&mut cv, &op, Rect::new(0, 0, 3440, 1440));
-        }
-        let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
-        eprintln!("opaque + stretch onto the canvas: {per:.2} ms per frame");
-        let op = opaque(&img).unwrap();
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            stretch_onto(&mut cv, &op, Rect::new(0, 0, 3440, 1440));
+            stretch_onto(&mut cv, &img, Rect::new(0, 0, 3440, 1440));
         }
         let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
         eprintln!("stretch onto the canvas alone: {per:.2} ms per frame");

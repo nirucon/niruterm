@@ -264,6 +264,9 @@ pub struct Placement {
 pub struct Store {
     pub images: HashMap<u32, std::sync::Arc<Image>>,
     pub placements: Vec<Placement>,
+    /// Images without a transparent pixel (drawn by copying, never blended;
+    /// an enlarged one straight onto the window).
+    pub opaque: std::collections::HashSet<u32>,
     /// Chunks of an image still arriving (m=1).
     pending: Option<(Command, Vec<u8>)>,
     next_id: u32,
@@ -310,15 +313,28 @@ impl Store {
         self.placements.push(p);
     }
 
-    /// Handle one command. `cell` is the cell size in pixels.
+    /// Handle one command. `cell` is the cell size in pixels. (The reader
+    /// thread does the steps apart, decoding without a lock.)
+    #[cfg(test)]
     pub fn command(&mut self, raw: &[u8], cell: (u32, u32)) -> Action {
+        match self.gather(raw) {
+            Some(cmd) => {
+                let pic = prepare(&cmd);
+                self.apply(cmd, pic, cell)
+            }
+            None => Action::None,
+        }
+    }
+
+    /// The first step of a command: chunks are joined (m=1 until m=0).
+    /// None while more chunks are to come.
+    pub fn gather(&mut self, raw: &[u8]) -> Option<Command> {
         let mut cmd = Command::parse(raw);
-        // Chunked transmission: collect until m=0.
         if let Some((first, mut data)) = self.pending.take() {
             data.extend_from_slice(&cmd.payload);
             if cmd.num('m') == 1 {
                 self.pending = Some((first, data));
-                return Action::None;
+                return None;
             }
             cmd = Command {
                 keys: first.keys,
@@ -327,8 +343,14 @@ impl Store {
         } else if cmd.num('m') == 1 {
             let data = std::mem::take(&mut cmd.payload);
             self.pending = Some((cmd, data));
-            return Action::None;
+            return None;
         }
+        Some(cmd)
+    }
+
+    /// The last step: carry out a whole command whose picture (if it
+    /// carries one) `prepare` decoded.
+    pub fn apply(&mut self, cmd: Command, pic: Option<Decoded>, cell: (u32, u32)) -> Action {
         let action = cmd.get('a').unwrap_or("t").to_string();
         let id = match cmd.num('i') {
             0 => {
@@ -355,7 +377,7 @@ impl Store {
         match action.as_str() {
             "q" => {
                 // A query: can this image be decoded? Answer without storing.
-                return match decode(&cmd) {
+                return match pic.unwrap_or_else(|| decode_full(&cmd)) {
                     Ok(_) => Action::Reply(format!("\x1b_Gi={id};OK\x1b\\")),
                     Err(e) => Action::Reply(format!("\x1b_Gi={id};{e}\x1b\\")),
                 };
@@ -375,6 +397,7 @@ impl Store {
                     "A" => {
                         self.placements.clear();
                         self.images.clear();
+                        self.opaque.clear();
                     }
                     _ => self.placements.clear(),
                 }
@@ -398,8 +421,13 @@ impl Store {
             _ => {}
         }
         // t (transmit) or T (transmit and show).
-        match decode(&cmd) {
-            Ok(img) => {
+        match pic.unwrap_or_else(|| decode_full(&cmd)) {
+            Ok((img, opaque)) => {
+                if opaque {
+                    self.opaque.insert(id);
+                } else {
+                    self.opaque.remove(&id);
+                }
                 let img = std::sync::Arc::new(img);
                 let (cols, rows, fit) = size_in_cells(&cmd, &img, cell);
                 self.images.insert(id, img);
@@ -465,6 +493,26 @@ fn size_in_cells(cmd: &Command, img: &Image, cell: (u32, u32)) -> (usize, usize,
         }
         (c, r) => (c, r, Fit::Stretch),
     }
+}
+
+/// The picture a whole command carries, decoded (reading its file, PNG
+/// decoding): the slow part, done without holding any lock. None for a
+/// command without a picture (placing, deleting).
+pub fn prepare(cmd: &Command) -> Option<Decoded> {
+    match cmd.get('a').unwrap_or("t") {
+        "t" | "T" | "q" => Some(decode_full(cmd)),
+        _ => None,
+    }
+}
+
+/// A decoded picture and whether it is opaque, or the error to answer.
+pub type Decoded = Result<(Image, bool), String>;
+
+fn decode_full(cmd: &Command) -> Decoded {
+    let img = decode(cmd)?;
+    // Raw RGB has no alpha; the others are looked at once, here.
+    let opaque = cmd.num('f') == 24 || img.data.chunks_exact(4).all(|p| p[3] == 255);
+    Ok((img, opaque))
 }
 
 /// The picture data of a command: PNG (f=100) or raw RGB/RGBA (f=24/32),

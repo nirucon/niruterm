@@ -18,10 +18,16 @@
 ### Faster
 
 - Enlarged opaque pictures are drawn straight onto the window with bilinear
-  filtering (no scaled copy), opaque rows are copied without blending, and
-  raw RGB frames are not premultiplied. A frame stretched to a 3440x1440
-  window takes about 4 ms. Scaled copies are kept only for pictures on
-  screen.
+  filtering (no scaled copy, in bands on up to four cores for a large
+  window), the background under them is not filled first, opaque rows are
+  copied without blending, and raw RGB frames are not premultiplied. Scaled
+  copies are kept only for pictures on screen.
+- Pictures are read and decoded before the terminal is locked, so a large
+  one no longer holds up drawing.
+- NIRUAUVI at 60 frames a second in a 3440x1440 window: every frame is
+  drawn, in about 4 ms plus 4 ms to put it on screen (measured on urdr).
+- `NIRUTERM_TIMING=1` also prints, every five seconds while drawing, the
+  frames drawn per second and the time spent drawing and presenting.
 
 ## 0.7.1 (2026-12-23)
 
